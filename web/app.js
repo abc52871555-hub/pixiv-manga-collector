@@ -35,12 +35,16 @@
     libType: $('#libType'),
     libR18: $('#libR18'),
     libHit: $('#libHit'),
-    libTag: $('#libTag'),
+    libTagBox: $('#libTagBox'),
+    libTagSummary: $('#libTagSummary'),
+    libTagMenu: $('#libTagMenu'),
     libAuthor: $('#libAuthor'),
     libSession: $('#libSession'),
     libSort: $('#libSort'),
     libGroup: $('#libGroup'),
     libRefresh: $('#libRefresh'),
+    libSelectAll: $('#libSelectAll'),
+    libDeleteSelected: $('#libDeleteSelected'),
     libSummary: $('#libSummary'),
     libStats: $('#libStats'),
     libGroups: $('#libGroups'),
@@ -49,6 +53,9 @@
     libViewer: $('#libViewer'),
     libViewerTitle: $('#libViewerTitle'),
     libViewerMeta: $('#libViewerMeta'),
+    libViewerLeftBody: $('#libViewerLeftBody'),
+    libViewerMetadata: $('#libViewerMetadata'),
+    libViewerMetaState: $('#libViewerMetaState'),
     libViewerImg: $('#libViewerImg'),
     libViewerPrev: $('#libViewerPrev'),
     libViewerNext: $('#libViewerNext'),
@@ -56,6 +63,7 @@
     libViewerClose: $('#libViewerClose'),
     libViewerFolder: $('#libViewerFolder'),
     libViewerPixiv: $('#libViewerPixiv'),
+    libViewerDelete: $('#libViewerDelete'),
     libViewerCounter: $('#libViewerCounter'),
     libViewerTags: $('#libViewerTags'),
     keyDialog: $('#keyDialog'),
@@ -82,8 +90,16 @@
     tagInput: $('#tagInput'),
     tagChips: $('#tagChips'),
     tagPresets: $('#tagPresets'),
+    tagHistoryWrap: $('#tagHistoryWrap'),
+    tagHistory: $('#tagHistory'),
+    tagHistoryClear: $('#tagHistoryClear'),
+    saveTagsBtn: $('#saveTagsBtn'),
     idInput: $('#idInput'),
     idChips: $('#idChips'),
+    idHistoryWrap: $('#idHistoryWrap'),
+    idHistory: $('#idHistory'),
+    idHistoryClear: $('#idHistoryClear'),
+    saveIdsBtn: $('#saveIdsBtn'),
     idNote: $('#idNote'),
     includeRelated: $('#includeRelated'),
     seedTagLimit: $('#seedTagLimit'),
@@ -216,12 +232,18 @@
       offset: 0,
       limit: 60,
       loading: false,
+      pending: false,
       viewer: null,
       page: 0,
       timer: null,
+      selected: new Set(),
+      tags: new Set(),
+      detail: null,
     },
     tags: [],
     ids: [],
+    savedTags: [],
+    savedIds: [],
     items: [],
     picked: new Map(),
     scanning: false,
@@ -326,6 +348,154 @@
         relatedBatch: els.relatedBatch.value,
       }));
     } catch { /* 隐私模式忽略 */ }
+  }
+
+  const SAVED_TAGS_KEY = 'pixiv-collector-saved-tags-v2';
+  const SAVED_IDS_KEY = 'pixiv-collector-saved-ids-v2';
+
+  function readSaved(key) {
+    try {
+      const value = JSON.parse(localStorage.getItem(key) || '[]');
+      return Array.isArray(value) ? value : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function writeSaved(key, value) {
+    try {
+      localStorage.setItem(key, JSON.stringify(value));
+    } catch { /* 隐私模式忽略 */ }
+  }
+
+  function loadSavedInputs() {
+    state.savedTags = readSaved(SAVED_TAGS_KEY)
+      .filter((entry) => Array.isArray(entry))
+      .map((entry) => entry.map((tag) => String(tag || '').trim()).filter(Boolean).slice(0, 20))
+      .filter((entry) => entry.length)
+      .slice(0, 12);
+    state.savedIds = readSaved(SAVED_IDS_KEY)
+      .filter((entry) => Array.isArray(entry))
+      .map((entry) => entry.map(Number).filter((id) => Number.isSafeInteger(id) && id > 0).slice(0, 10))
+      .filter((entry) => entry.length)
+      .slice(0, 12);
+    renderSavedTags();
+    renderSavedIds();
+  }
+
+  function saveInputTags() {
+    let tags = parseTagText(els.tagInput.value);
+    if (!tags.length) tags = [...state.tags];
+    tags = [...new Set(tags.map((tag) => String(tag).trim()).filter(Boolean))].slice(0, 20);
+    if (!tags.length) {
+      showToast('标签输入框是空的', 'error');
+      els.tagInput.focus();
+      return;
+    }
+    const key = tags.map((tag) => tag.toLowerCase()).sort().join('|');
+    state.savedTags = state.savedTags.filter(
+      (entry) => entry.map((tag) => tag.toLowerCase()).sort().join('|') !== key,
+    );
+    state.savedTags.unshift(tags);
+    state.savedTags = state.savedTags.slice(0, 12);
+    writeSaved(SAVED_TAGS_KEY, state.savedTags);
+    renderSavedTags();
+    showToast(`已保存 ${tags.length} 个标签`);
+  }
+
+  function saveInputIds() {
+    let ids = parseIds(els.idInput.value);
+    if (!ids.length) ids = [...state.ids];
+    ids = [...new Set(ids)].slice(0, 10);
+    if (!ids.length) {
+      showToast('作品 ID 输入框是空的', 'error');
+      els.idInput.focus();
+      return;
+    }
+    const key = ids.slice().sort((a, b) => a - b).join(',');
+    state.savedIds = state.savedIds.filter(
+      (entry) => entry.slice().sort((a, b) => a - b).join(',') !== key,
+    );
+    state.savedIds.unshift(ids);
+    state.savedIds = state.savedIds.slice(0, 12);
+    writeSaved(SAVED_IDS_KEY, state.savedIds);
+    renderSavedIds();
+    showToast(`已保存 ${ids.length} 个作品 ID`);
+  }
+
+  function makeSavedRemove(handler) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.setAttribute('aria-label', '删除这条保存记录');
+    button.textContent = '×';
+    button.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      handler();
+    });
+    return button;
+  }
+
+  function renderSavedTags() {
+    els.tagHistory.textContent = '';
+    state.savedTags.forEach((entry) => {
+      const chip = document.createElement('span');
+      chip.className = 'history-chip';
+      const label = document.createElement('span');
+      label.textContent = entry.join(' + ');
+      label.title = entry.join(', ');
+      label.addEventListener('click', () => addTags(entry));
+      chip.append(label, makeSavedRemove(() => {
+        const key = entry.map((tag) => tag.toLowerCase()).sort().join('|');
+        state.savedTags = state.savedTags.filter(
+          (item) => item.map((tag) => tag.toLowerCase()).sort().join('|') !== key,
+        );
+        writeSaved(SAVED_TAGS_KEY, state.savedTags);
+        renderSavedTags();
+      }));
+      els.tagHistory.appendChild(chip);
+    });
+    els.tagHistoryWrap.hidden = state.savedTags.length === 0;
+  }
+
+  function renderSavedIds() {
+    els.idHistory.textContent = '';
+    state.savedIds.forEach((entry) => {
+      const chip = document.createElement('span');
+      chip.className = 'history-chip';
+      const label = document.createElement('span');
+      label.textContent = entry.length === 1
+        ? String(entry[0])
+        : `${entry.length} 个 · ${entry.slice(0, 3).join(' / ')}${entry.length > 3 ? ' …' : ''}`;
+      label.title = entry.join(', ');
+      label.addEventListener('click', () => {
+        els.idInput.value = entry.join('\n');
+        renderIdChips();
+      });
+      chip.append(label, makeSavedRemove(() => {
+        const key = entry.slice().sort((a, b) => a - b).join(',');
+        state.savedIds = state.savedIds.filter(
+          (item) => item.slice().sort((a, b) => a - b).join(',') !== key,
+        );
+        writeSaved(SAVED_IDS_KEY, state.savedIds);
+        renderSavedIds();
+      }));
+      els.idHistory.appendChild(chip);
+    });
+    els.idHistoryWrap.hidden = state.savedIds.length === 0;
+  }
+
+  function clearSavedTags() {
+    if (!state.savedTags.length) return;
+    state.savedTags = [];
+    writeSaved(SAVED_TAGS_KEY, []);
+    renderSavedTags();
+  }
+
+  function clearSavedIds() {
+    if (!state.savedIds.length) return;
+    state.savedIds = [];
+    writeSaved(SAVED_IDS_KEY, []);
+    renderSavedIds();
   }
 
   function getWorkType() {
@@ -1024,9 +1194,41 @@
     const tags = facets?.tags || [];
     const authors = facets?.authors || [];
     const sessions = Object.keys(facets?.sessions || {});
-    populateLibrarySelect(els.libTag, tags, '全部标签');
+    els.libTagMenu.textContent = '';
+    if (!tags.length) {
+      const empty = document.createElement('p');
+      empty.className = 'hint';
+      empty.textContent = '还没有标签';
+      els.libTagMenu.appendChild(empty);
+    }
+    tags.forEach((entry) => {
+      const label = document.createElement('label');
+      label.className = 'lib-tag-option';
+      const checkbox = document.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.value = entry.name;
+      checkbox.checked = state.library.tags.has(entry.name);
+      checkbox.addEventListener('change', () => {
+        if (checkbox.checked) state.library.tags.add(entry.name);
+        else state.library.tags.delete(entry.name);
+        updateLibraryTagSummary();
+        loadLibrary(true);
+      });
+      const name = document.createElement('span');
+      name.textContent = entry.name;
+      const count = document.createElement('span');
+      count.textContent = String(entry.count ?? '');
+      label.append(checkbox, name, count);
+      els.libTagMenu.appendChild(label);
+    });
+    updateLibraryTagSummary();
     populateLibrarySelect(els.libAuthor, authors, '全部作者');
     populateLibrarySelect(els.libSession, sessions, '全部会话');
+  }
+
+  function updateLibraryTagSummary() {
+    const count = state.library.tags.size;
+    els.libTagSummary.textContent = count ? `已选 ${count} 个标签` : '全部标签';
   }
 
   function libraryQueryParams(force = false) {
@@ -1037,7 +1239,6 @@
       type: els.libType.value,
       r18: els.libR18.value,
       hit: els.libHit.value,
-      tag: els.libTag.value,
       author: els.libAuthor.value,
       session: els.libSession.value,
       sort: els.libSort.value,
@@ -1047,14 +1248,21 @@
     Object.entries(values).forEach(([key, value]) => {
       if (value && value !== 'all') params.set(key, value);
     });
+    state.library.tags.forEach((tag) => params.append('tag', tag));
     if (force) params.set('refresh', '1');
     return params;
   }
 
   async function loadLibrary(reset = false, force = false) {
-    if (state.library.loading) return;
+    if (state.library.loading) {
+      state.library.pending = true;
+      return;
+    }
     state.library.loading = true;
-    if (reset) state.library.offset = 0;
+    if (reset) {
+      state.library.offset = 0;
+      state.library.selected.clear();
+    }
     els.libSummary.textContent = '读取中…';
     els.libMore.disabled = true;
     try {
@@ -1077,6 +1285,10 @@
     } finally {
       state.library.loading = false;
       els.libMore.disabled = false;
+      if (state.library.pending) {
+        state.library.pending = false;
+        loadLibrary(true);
+      }
     }
   }
 
@@ -1101,6 +1313,7 @@
         ? '下载库里还没有作品，先去抓取并下载一些吧。'
         : '没有符合当前筛选条件的作品。';
       els.libMore.hidden = true;
+      updateLibrarySelectionUI();
       return;
     }
     els.libEmpty.hidden = true;
@@ -1130,14 +1343,95 @@
       els.libGroups.appendChild(section);
     });
     els.libMore.hidden = items.length >= total;
+    updateLibrarySelectionUI();
+  }
+
+  function updateLibrarySelectionUI() {
+    const count = state.library.selected.size;
+    els.libDeleteSelected.textContent = `删除选中 (${count})`;
+    els.libDeleteSelected.disabled = count === 0;
+    const allSelected = state.library.items.length > 0
+      && state.library.items.every((item) => state.library.selected.has(item.dir));
+    els.libSelectAll.textContent = allSelected ? '取消全选' : '全选';
+  }
+
+  function toggleLibrarySelection(dir, selected) {
+    if (selected) state.library.selected.add(dir);
+    else state.library.selected.delete(dir);
+    updateLibrarySelectionUI();
+    const card = Array.from(els.libGroups.querySelectorAll('.library-card')).find(
+      (element) => element.dataset.dir === dir,
+    );
+    if (card) {
+      card.classList.toggle('is-selected', selected);
+      const box = card.querySelector('.library-card-select');
+      if (box) box.checked = selected;
+    }
+  }
+
+  async function deleteLibraryDirs(dirs) {
+    if (!dirs.length) return false;
+    try {
+      const data = await api('/api/library/delete', { method: 'POST', body: { dirs } });
+      const deleted = data.deleted || [];
+      if (data.errors && data.errors.length) {
+        showToast(`已删除 ${deleted.length} 个，${data.errors.length} 个失败`, 'error');
+      } else {
+        showToast(`已删除 ${deleted.length} 个作品`);
+      }
+      state.library.selected.clear();
+      closeLibraryViewer();
+      await loadLibrary(true, true);
+      return true;
+    } catch (err) {
+      showToast(err.message, 'error');
+      return false;
+    }
+  }
+
+  async function deleteSelectedLibrary() {
+    const dirs = Array.from(state.library.selected);
+    if (!dirs.length) return;
+    if (!window.confirm(`确定永久删除选中的 ${dirs.length} 个作品吗？\n\n会删除对应的作品文件夹和里面的图片，不能恢复。`)) {
+      return;
+    }
+    await deleteLibraryDirs(dirs);
+  }
+
+  async function deleteCurrentLibraryItem() {
+    const item = state.library.viewer;
+    if (!item) return;
+    if (!window.confirm(`确定永久删除「${item.title}」吗？\n\n会删除整个作品文件夹和里面的图片，不能恢复。`)) {
+      return;
+    }
+    await deleteLibraryDirs([item.dir]);
+  }
+
+  function selectAllLibrary() {
+    const items = state.library.items;
+    const allSelected = items.length > 0 && items.every((item) => state.library.selected.has(item.dir));
+    if (allSelected) state.library.selected.clear();
+    else items.forEach((item) => state.library.selected.add(item.dir));
+    renderLibrary();
   }
 
   function createLibraryCard(item) {
     const card = document.createElement('article');
-    card.className = 'library-card';
+    card.className = 'library-card' + (state.library.selected.has(item.dir) ? ' is-selected' : '');
+    card.dataset.dir = item.dir;
     card.tabIndex = 0;
     card.setAttribute('role', 'button');
     card.setAttribute('aria-label', `查看 ${item.title}`);
+    const check = document.createElement('input');
+    check.type = 'checkbox';
+    check.className = 'library-card-select';
+    check.checked = state.library.selected.has(item.dir);
+    check.setAttribute('aria-label', `选择 ${item.title}`);
+    check.addEventListener('click', (ev) => ev.stopPropagation());
+    check.addEventListener('change', (ev) => {
+      ev.stopPropagation();
+      toggleLibrarySelection(item.dir, check.checked);
+    });
     const cover = document.createElement('div');
     cover.className = 'library-card-cover';
     const img = document.createElement('img');
@@ -1165,6 +1459,7 @@
       badges.appendChild(r18);
     }
     cover.appendChild(badges);
+    cover.appendChild(check);
 
     const body = document.createElement('div');
     body.className = 'library-card-body';
@@ -1196,20 +1491,208 @@
   function openLibraryViewer(item) {
     if (!item || !Array.isArray(item.images) || !item.images.length) return;
     state.library.viewer = item;
+    state.library.detail = null;
     state.library.page = 0;
     els.libViewer.hidden = false;
     els.libViewerTitle.textContent = item.title || `作品 ${item.id}`;
     els.libViewerMeta.textContent = `${item.author?.name || '未知作者'} · ${librarySourceLabel(item.source)} · ${item.images.length} 页`;
     els.libViewerTags.textContent = (item.tags || []).slice(0, 8).join(' · ');
+    renderLibraryViewerLeft(item, null);
+    els.libViewerMetaState.textContent = '读取中…';
+    els.libViewerMetadata.textContent = '正在读取这张作品的元数据…';
     renderLibraryViewerThumbs();
     showLibraryPage(0);
+    loadLibraryDetail(item);
   }
 
   function closeLibraryViewer() {
     els.libViewer.hidden = true;
     els.libViewerImg.removeAttribute('src');
     els.libViewerThumbs.textContent = '';
+    els.libViewerLeftBody.textContent = '';
+    els.libViewerMetadata.textContent = '';
+    els.libViewerMetaState.textContent = '';
     state.library.viewer = null;
+    state.library.detail = null;
+  }
+
+  function appendLibraryKv(container, label, value) {
+    if (value === undefined || value === null || value === '') return;
+    const wrap = document.createElement('div');
+    wrap.className = 'kv';
+    const name = document.createElement('span');
+    name.className = 'kv-label';
+    name.textContent = label;
+    const text = document.createElement('span');
+    text.className = 'kv-value';
+    text.textContent = String(value);
+    wrap.append(name, text);
+    container.appendChild(wrap);
+  }
+
+  function renderLibraryViewerLeft(item, detail) {
+    const body = els.libViewerLeftBody;
+    body.textContent = '';
+    appendLibraryKv(body, '作品 ID', item.id);
+    appendLibraryKv(body, '作者', item.author?.name || '未知作者');
+    appendLibraryKv(body, '类型', item.type === 'manga' ? '漫画' : '插画');
+    appendLibraryKv(body, '页数', `${item.images.length} 页${item.declared_page_count ? ` / 原作品 ${item.declared_page_count} 页` : ''}`);
+    appendLibraryKv(body, '收藏', item.bookmarks);
+    appendLibraryKv(body, '来源', librarySourceLabel(item.source));
+    appendLibraryKv(body, '下载时间', item.downloaded_at || '未知');
+    appendLibraryKv(body, '文件大小', humanBytes(item.bytes));
+    appendLibraryKv(body, 'R-18', item.x_restrict > 0 ? '是' : '否');
+    if (item.exposure && (item.exposure.level || item.exposure.summary)) {
+      appendLibraryKv(body, '元数据暴露', `${item.exposure.level || ''} ${item.exposure.summary || ''}`.trim());
+    }
+    if (item.tags && item.tags.length) {
+      const tagWrap = document.createElement('div');
+      tagWrap.className = 'kv';
+      const label = document.createElement('span');
+      label.className = 'kv-label';
+      label.textContent = '标签';
+      const chips = document.createElement('div');
+      chips.className = 'chip-row';
+      item.tags.slice(0, 30).forEach((tag) => {
+        const chip = document.createElement('span');
+        chip.textContent = tag;
+        chips.appendChild(chip);
+      });
+      tagWrap.append(label, chips);
+      body.appendChild(tagWrap);
+    }
+    if (detail && detail.info) {
+      appendLibraryKv(body, '作品标题', detail.info.title || '');
+      appendLibraryKv(body, '目录', detail.dir || item.dir);
+    }
+  }
+
+  function libraryMetaValue(value) {
+    if (value === null || value === undefined) return '';
+    if (typeof value === 'object') return JSON.stringify(value, null, 2);
+    return String(value);
+  }
+
+  function appendLibraryField(container, key, value) {
+    const wrap = document.createElement('div');
+    wrap.className = 'library-meta-field';
+    const head = document.createElement('div');
+    head.className = 'library-meta-key';
+    const label = document.createElement('span');
+    label.textContent = key;
+    const copy = document.createElement('button');
+    copy.type = 'button';
+    copy.textContent = '复制';
+    copy.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(libraryMetaValue(value));
+        showToast('已复制字段内容');
+      } catch {
+        showToast('剪贴板不可用', 'error');
+      }
+    });
+    head.append(label, copy);
+    const pre = document.createElement('pre');
+    pre.className = 'library-meta-value';
+    pre.textContent = libraryMetaValue(value);
+    wrap.append(head, pre);
+    container.appendChild(wrap);
+  }
+
+  function renderLibraryMetadata(metadata) {
+    const body = els.libViewerMetadata;
+    body.textContent = '';
+    if (!metadata) {
+      els.libViewerMetaState.textContent = '没有扫描记录';
+      const empty = document.createElement('p');
+      empty.className = 'library-meta-empty';
+      empty.textContent = '这个作品没有 metadata_scan.json。普通下载的作品默认没有元数据扫描记录。';
+      body.appendChild(empty);
+      return;
+    }
+    const fields = metadata.fields && typeof metadata.fields === 'object' ? metadata.fields : {};
+    const files = Array.isArray(metadata.files) ? metadata.files : [];
+    const fieldCount = Object.keys(fields).length;
+    els.libViewerMetaState.textContent = metadata.has_metadata
+      ? `命中 · ${fieldCount} 个字段`
+      : '未命中残留元数据';
+    if (!metadata.has_metadata && !fieldCount && !files.length) {
+      const empty = document.createElement('p');
+      empty.className = 'library-meta-empty';
+      empty.textContent = '这张作品没有检测到残留的生成参数或隐写元数据。';
+      body.appendChild(empty);
+      return;
+    }
+    if (Array.isArray(metadata.markers) && metadata.markers.length) {
+      const title = document.createElement('div');
+      title.className = 'library-meta-section-title';
+      title.textContent = '识别标记';
+      body.appendChild(title);
+      const chips = document.createElement('div');
+      chips.className = 'chip-row';
+      metadata.markers.forEach((marker) => {
+        const chip = document.createElement('span');
+        chip.textContent = String(marker);
+        chips.appendChild(chip);
+      });
+      body.appendChild(chips);
+    }
+    if (metadata.evidence) {
+      const title = document.createElement('div');
+      title.className = 'library-meta-section-title';
+      title.textContent = '证据摘要';
+      body.appendChild(title);
+      appendLibraryField(body, 'evidence', metadata.evidence);
+    }
+    if (fieldCount) {
+      const title = document.createElement('div');
+      title.className = 'library-meta-section-title';
+      title.textContent = '全部字段';
+      body.appendChild(title);
+      Object.entries(fields).forEach(([key, value]) => appendLibraryField(body, key, value));
+    }
+    if (files.length) {
+      const title = document.createElement('div');
+      title.className = 'library-meta-section-title';
+      title.textContent = '逐文件结果';
+      body.appendChild(title);
+      files.forEach((file, index) => {
+        const label = `文件 ${index + 1}：${file.file || ''}`;
+        appendLibraryField(body, label, {
+          format: file.format,
+          has_metadata: file.has_metadata,
+          markers: file.markers,
+          fields: file.fields,
+          evidence: file.evidence,
+          error: file.error,
+        });
+      });
+    }
+    if (metadata.checked_at) {
+      const title = document.createElement('div');
+      title.className = 'library-meta-section-title';
+      title.textContent = '扫描时间';
+      body.appendChild(title);
+      const time = document.createElement('p');
+      time.className = 'library-meta-empty';
+      time.textContent = String(metadata.checked_at);
+      body.appendChild(time);
+    }
+  }
+
+  async function loadLibraryDetail(item) {
+    const dir = item.dir;
+    try {
+      const data = await api(`/api/library/detail?dir=${encodeURIComponent(dir)}`);
+      if (!state.library.viewer || state.library.viewer.dir !== dir) return;
+      state.library.detail = data;
+      renderLibraryViewerLeft(item, data);
+      renderLibraryMetadata(data.metadata);
+    } catch (err) {
+      if (!state.library.viewer || state.library.viewer.dir !== dir) return;
+      els.libViewerMetaState.textContent = '读取失败';
+      els.libViewerMetadata.textContent = err.message;
+    }
   }
 
   function renderLibraryViewerThumbs() {
@@ -3391,6 +3874,7 @@
 
   async function init() {
     loadSettings();
+    loadSavedInputs();
     loadSavedSearches();
     bindTabs();
     bindTagInput();
@@ -3399,6 +3883,10 @@
     renderIdChips();
     renderAccount();
     drawSpark([], 0);
+    els.tagHistoryClear.addEventListener('click', clearSavedTags);
+    els.idHistoryClear.addEventListener('click', clearSavedIds);
+    els.saveTagsBtn.addEventListener('click', saveInputTags);
+    els.saveIdsBtn.addEventListener('click', saveInputIds);
 
     els.tokenInput.addEventListener('input', () => {
       if (!state.connected) {
@@ -3424,17 +3912,25 @@
       clearTimeout(state.library.timer);
       state.library.timer = setTimeout(() => loadLibrary(true), 350);
     });
-    [els.libSource, els.libType, els.libR18, els.libHit, els.libTag, els.libAuthor, els.libSession, els.libSort].forEach((select) => {
+    [els.libSource, els.libType, els.libR18, els.libHit, els.libAuthor, els.libSession, els.libSort].forEach((select) => {
       select.addEventListener('change', () => loadLibrary(true));
     });
     els.libGroup.addEventListener('change', renderLibrary);
     els.libRefresh.addEventListener('click', () => loadLibrary(true, true));
     els.libMore.addEventListener('click', () => loadLibrary(false));
+    els.libSelectAll.addEventListener('click', selectAllLibrary);
+    els.libDeleteSelected.addEventListener('click', deleteSelectedLibrary);
     els.libViewerClose.addEventListener('click', closeLibraryViewer);
     els.libViewerPrev.addEventListener('click', () => showLibraryPage(state.library.page - 1));
     els.libViewerNext.addEventListener('click', () => showLibraryPage(state.library.page + 1));
     els.libViewerFolder.addEventListener('click', openLibraryFolder);
     els.libViewerPixiv.addEventListener('click', openLibraryPixiv);
+    els.libViewerDelete.addEventListener('click', deleteCurrentLibraryItem);
+    document.addEventListener('click', (ev) => {
+      if (els.libTagBox.open && !els.libTagBox.contains(ev.target)) {
+        els.libTagBox.open = false;
+      }
+    });
     document.addEventListener('keydown', (ev) => {
       if (els.libViewer.hidden) return;
       if (ev.key === 'Escape') {

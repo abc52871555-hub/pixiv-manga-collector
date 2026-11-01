@@ -4169,6 +4169,7 @@ def api_library(query):
     r18 = str((query.get("r18") or [""])[0] or "").strip().lower()
     hit = str((query.get("hit") or [""])[0] or "").strip().lower()
     tag = str((query.get("tag") or [""])[0] or "").strip().lower()
+    tags = [str(t).strip().lower() for t in (query.get("tag") or []) if str(t).strip()]
     author = str((query.get("author") or [""])[0] or "").strip().lower()
     session = str((query.get("session") or [""])[0] or "").strip()
     sort = str((query.get("sort") or ["newest"])[0] or "newest").strip().lower()
@@ -4197,6 +4198,8 @@ def api_library(query):
         if hit == "no" and item["hit"]:
             continue
         if tag and not any(tag == t.lower() for t in item["tags"]):
+            continue
+        if tags and not all(any(tag == t.lower() for t in item["tags"]) for tag in tags):
             continue
         if author and author not in item["author"]["name"].lower():
             continue
@@ -4298,6 +4301,92 @@ def api_library_file(rel_path, thumb=False):
     content_type = MIME_TYPES.get(ext) or mimetypes.guess_type(target)[0] or "application/octet-stream"
     with open(target, "rb") as handle:
         return handle.read(), content_type
+
+
+def _resolve_library_work_dir(rel_path):
+    rel_path = str(rel_path or "").replace("\\", "/").strip("/")
+    if not rel_path or ".." in rel_path.split("/"):
+        raise PixivError("非法的作品目录", 400)
+    root = os.path.abspath(STATE.output_dir)
+    target = os.path.abspath(os.path.join(root, rel_path))
+    if not target.lower().startswith(root.lower() + os.sep):
+        raise PixivError("非法的作品目录", 400)
+    if not os.path.isdir(target):
+        raise PixivError("作品目录不存在", 404)
+    if not os.path.isfile(os.path.join(target, "info.json")):
+        raise PixivError("不是可管理的作品目录", 400)
+    return target
+
+
+def api_library_detail(rel_path):
+    target = _resolve_library_work_dir(rel_path)
+    info = {}
+    try:
+        with open(os.path.join(target, "info.json"), encoding="utf-8") as handle:
+            info = json.load(handle)
+    except (OSError, ValueError):
+        info = {}
+    metadata = None
+    meta_path = os.path.join(target, "metadata_scan.json")
+    if os.path.isfile(meta_path):
+        try:
+            with open(meta_path, encoding="utf-8") as handle:
+                metadata = json.load(handle)
+        except (OSError, ValueError):
+            metadata = None
+    files = []
+    try:
+        for name in os.listdir(target):
+            if os.path.splitext(name)[1].lower() in LIBRARY_IMAGE_EXTS:
+                files.append(name)
+    except OSError:
+        pass
+    return {
+        "ok": True,
+        "dir": os.path.relpath(target, STATE.output_dir).replace("\\", "/"),
+        "info": info if isinstance(info, dict) else {},
+        "metadata": metadata if isinstance(metadata, dict) else None,
+        "files": files,
+    }
+
+
+def api_library_delete(payload):
+    dirs = payload.get("dirs") if isinstance(payload, dict) else None
+    if not isinstance(dirs, list) or not dirs:
+        raise PixivError("请选择要删除的作品", 400)
+    if len(dirs) > 100:
+        raise PixivError("一次最多删除 100 个作品", 400)
+    root = os.path.abspath(STATE.output_dir)
+    deleted = []
+    errors = []
+    for rel_path in dirs:
+        try:
+            target = _resolve_library_work_dir(rel_path)
+            # 禁止删除整个 output、扫描根目录或会话根目录
+            if target == root or os.path.dirname(target) == root and not os.path.isfile(
+                os.path.join(target, "info.json")
+            ):
+                raise PixivError("拒绝删除非作品目录", 400)
+            shutil.rmtree(target)
+            deleted.append(os.path.relpath(target, root).replace("\\", "/"))
+            # 清理变空的 batch 目录
+            parent = os.path.dirname(target)
+            while parent != root and os.path.basename(parent).startswith("batch_"):
+                try:
+                    if not os.listdir(parent):
+                        os.rmdir(parent)
+                        parent = os.path.dirname(parent)
+                    else:
+                        break
+                except OSError:
+                    break
+        except Exception as exc:  # noqa: BLE001
+            errors.append({"dir": str(rel_path), "error": str(exc)})
+    with _library_lock:
+        _library_cache["at"] = 0
+        _library_cache["items"] = []
+        _library_cache["facets"] = {}
+    return {"ok": True, "deleted": deleted, "errors": errors}
 
 
 
@@ -4461,6 +4550,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/library":
             self._send_json(api_library(query))
             return
+        if path == "/api/library/detail":
+            self._send_json(api_library_detail((query.get("dir") or [""])[0]))
+            return
         if path == "/api/library/file":
             rel_path = (query.get("path") or [""])[0]
             thumb = _bool((query.get("thumb") or ["0"])[0], False)
@@ -4553,6 +4645,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/scan/start":
             self._send_json(api_scan_start(self._read_json()))
+            return
+        if path == "/api/library/delete":
+            self._send_json(api_library_delete(self._read_json()))
             return
         if path == "/api/settings":
             self._send_json(api_save_settings(self._read_json()))

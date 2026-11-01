@@ -88,18 +88,32 @@
           <label for="tagInput">标签</label>
           <div class="input-row">
             <input id="tagInput" type="text" autocomplete="off" spellcheck="false" placeholder="输入标签后按回车，例如：厚塗り">
+            <button class="btn btn-outline btn-sm save-input-btn" id="saveTagsBtn" type="button" title="保存输入框里的标签；输入框为空时保存当前已选标签">保存</button>
           </div>
           <div class="chips" id="tagChips" aria-live="polite"></div>
           <div class="presets" id="tagPresets" aria-label="常用标签"></div>
+          <div class="history-line" id="tagHistoryWrap" hidden>
+            <span class="history-label">已保存标签</span>
+            <div class="history-chips" id="tagHistory"></div>
+            <button class="history-clear" id="tagHistoryClear" type="button">清空</button>
+          </div>
           <p class="field-note">多个标签为「与」关系；搜索目标为标签部分一致。</p>
         </div>
       </div>
 
       <div class="tab-panel" id="panelSimilar" role="tabpanel" aria-labelledby="tabSimilar" hidden>
         <div class="field">
-          <label for="idInput">作品 ID</label>
+          <div class="field-label-row">
+            <label for="idInput">作品 ID</label>
+            <button class="btn btn-outline btn-sm save-input-btn" id="saveIdsBtn" type="button" title="保存输入框里的作品 ID；输入框为空时保存当前已选 ID">保存</button>
+          </div>
           <textarea id="idInput" rows="3" spellcheck="false" placeholder="每行一个，或用逗号分隔：12345678, 87654321"></textarea>
           <div class="chips" id="idChips" aria-live="polite"></div>
+          <div class="history-line" id="idHistoryWrap" hidden>
+            <span class="history-label">已保存 ID</span>
+            <div class="history-chips" id="idHistory"></div>
+            <button class="history-clear" id="idHistoryClear" type="button">清空</button>
+          </div>
           <p class="field-note" id="idNote">从 2 到 10 个作品里提取画风标签，再按标签相似度寻找同风格作品。</p>
         </div>
         <div class="seed-preview" id="seedPreview" hidden>
@@ -435,7 +449,7 @@
       <h2 id="libraryTitle">下载库</h2>
       <button class="icon-btn" id="libraryClose" type="button" aria-label="关闭下载库">×</button>
     </div>
-    <p class="field-note">这里汇总已经下载到本机的作品，可以按来源、标签、作者、R-18、命中情况筛选，也可以按作者、标签、月份等分组查看。</p>
+    <p class="field-note">这里汇总已经下载到本机的作品，可以按来源、标签、作者、R-18、命中情况筛选，也可以按作者、标签、月份等分组查看。标签可以多选，多选时取“同时包含”。</p>
 
     <div class="library-toolbar">
       <input id="libSearch" type="search" autocomplete="off" spellcheck="false" placeholder="搜索标题 / ID / 标签 / 作者">
@@ -460,7 +474,10 @@
         <option value="yes">只看命中</option>
         <option value="no">只看未命中</option>
       </select>
-      <select id="libTag" aria-label="标签"><option value="">全部标签</option></select>
+      <details class="lib-tag-filter" id="libTagBox">
+        <summary id="libTagSummary">全部标签</summary>
+        <div class="lib-tag-menu" id="libTagMenu"></div>
+      </details>
       <select id="libAuthor" aria-label="作者"><option value="">全部作者</option></select>
       <select id="libSession" aria-label="扫描会话"><option value="">全部会话</option></select>
       <select id="libSort" aria-label="排序">
@@ -481,6 +498,8 @@
         <option value="type">按类型</option>
       </select>
       <button class="btn btn-quiet btn-sm" id="libRefresh" type="button">刷新</button>
+      <button class="btn btn-quiet btn-sm" id="libSelectAll" type="button">全选</button>
+      <button class="btn btn-quiet btn-sm is-danger" id="libDeleteSelected" type="button" disabled>删除选中 (0)</button>
     </div>
 
     <div class="library-meta-row">
@@ -503,15 +522,33 @@
         </div>
         <button class="icon-btn" id="libViewerClose" type="button" aria-label="关闭查看器">×</button>
       </div>
-      <div class="library-viewer-stage">
-        <button class="library-viewer-arrow" id="libViewerPrev" type="button" aria-label="上一页">‹</button>
-        <img id="libViewerImg" alt="">
-        <button class="library-viewer-arrow" id="libViewerNext" type="button" aria-label="下一页">›</button>
+      <div class="library-viewer-body">
+        <aside class="library-viewer-panel" id="libViewerLeft">
+          <h4>作品信息</h4>
+          <div id="libViewerLeftBody"></div>
+        </aside>
+        <div class="library-viewer-center">
+          <div class="library-viewer-stage">
+            <button class="library-viewer-arrow" id="libViewerPrev" type="button" aria-label="上一页">上一页</button>
+            <img id="libViewerImg" src="/favicon.svg" alt="">
+            <button class="library-viewer-arrow" id="libViewerNext" type="button" aria-label="下一页">下一页</button>
+          </div>
+          <div class="library-viewer-pages" id="libViewerThumbs"></div>
+        </div>
+        <aside class="library-viewer-panel is-metadata" id="libViewerRight">
+          <div class="library-viewer-panel-head">
+            <h4>扒出的全部信息</h4>
+            <span class="hint" id="libViewerMetaState"></span>
+          </div>
+          <div class="library-meta-list" id="libViewerMetadata">
+            <p class="hint">读取中…</p>
+          </div>
+        </aside>
       </div>
-      <div class="library-viewer-pages" id="libViewerThumbs"></div>
       <div class="library-viewer-actions">
         <button class="btn btn-quiet btn-sm" id="libViewerFolder" type="button">打开作品文件夹</button>
         <button class="btn btn-quiet btn-sm" id="libViewerPixiv" type="button">在 Pixiv 打开</button>
+        <button class="btn btn-quiet btn-sm is-danger" id="libViewerDelete" type="button">删除这个作品</button>
         <span class="hint" id="libViewerCounter"></span>
         <span class="hint" id="libViewerTags"></span>
       </div>

@@ -34,6 +34,19 @@
   --toast-bg: #2c251d;
   --toast-ink: #f7f0e2;
   --mask: rgba(39, 33, 26, 0.42);
+  --lib-badge-bg: rgba(46, 39, 32, 0.78);
+  --lib-r18: #8a4338;
+  --lib-viewer-bg: rgba(35, 30, 25, 0.97);
+  --lib-viewer-hint: rgba(246, 242, 233, 0.68);
+  --lib-viewer-soft: rgba(246, 242, 233, 0.55);
+  --lib-viewer-line: rgba(246, 242, 233, 0.3);
+  --lib-viewer-line-soft: rgba(246, 242, 233, 0.12);
+  --lib-viewer-stage: #1f1b17;
+  --lib-viewer-fill: rgba(246, 242, 233, 0.08);
+  --lib-viewer-fill-strong: rgba(246, 242, 233, 0.18);
+  --lib-meta-bg: rgba(0, 0, 0, 0.16);
+  --lib-meta-chip: rgba(246, 242, 233, 0.12);
+  --lib-meta-chip-ink: rgba(246, 242, 233, 0.86);
 
   /* 字体 */
   --font-display: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "SimSun", serif;
@@ -273,6 +286,14 @@ img { max-width: 100%; }
   gap: 8px;
   min-width: 0;
 }
+.input-row .save-input-btn { flex: 0 0 auto; }
+.field-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.field-label-row .save-input-btn { flex: 0 0 auto; }
 
 input[type="text"],
 input[type="password"],
@@ -704,6 +725,64 @@ input[type="range"] {
   cursor: pointer;
 }
 .chip button:hover { background: var(--accent-soft); color: var(--accent-deep); }
+
+.history-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 7px;
+}
+.history-label {
+  color: var(--ink-faint);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+.history-chips { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.history-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 240px;
+  padding: 2px 4px 2px 7px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--paper-deep);
+  color: var(--ink-soft);
+  font-size: 10.5px;
+}
+.history-chip > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.history-chip > button {
+  display: grid;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ink-faint);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+.history-chip > button:hover { background: var(--accent-soft); color: var(--accent-deep); }
+.history-clear {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink-faint);
+  font-size: 10px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.history-clear:hover { color: var(--accent); }
 
 .chip-seed {
   padding: 4px 10px;
