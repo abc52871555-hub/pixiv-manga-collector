@@ -887,6 +887,9 @@ class AppState:
         self.auto_login_proc = None
         # 启动时用密钥文件自动连接的状态：idle / running / ok / fail / none
         self.auto_login = {"state": "idle", "message": ""}
+        # 可选组件安装任务（在这里点「自动安装」时跑 pip）
+        self.dep_tasks = {}
+        self.dep_tasks_lock = threading.RLock()
         self.related_sessions = {}
         self.related_lock = threading.RLock()
 
@@ -5587,6 +5590,25 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             pass
 
+    def _read_raw(self, limit):
+        """读原始请求体（本地图片上传用），超限或长度为 0 时报错。"""
+        raw_length = (self.headers.get("Content-Length") or "").strip()
+        try:
+            length = int(raw_length)
+        except ValueError:
+            self.close_connection = True
+            raise ApiError(400, "Content-Length 非法") from None
+        if length <= 0:
+            raise ApiError(400, "没有收到内容")
+        if length > limit:
+            self.close_connection = True
+            raise ApiError(413, "内容过大")
+        data = self.rfile.read(length)
+        if len(data) < length:
+            self.close_connection = True
+            raise ApiError(400, "内容不完整")
+        return data
+
     def _read_json(self):
         raw_length = (self.headers.get("Content-Length") or "").strip()
         if not raw_length:
@@ -5685,6 +5707,13 @@ class Handler(BaseHTTPRequestHandler):
             force = _bool((query.get("refresh") or ["0"])[0], False)
             self._send_json(api_trending_tags(force=force))
             return
+        if path == "/api/capabilities":
+            self._send_json(api_capabilities())
+            return
+        match_deps = re.fullmatch(r"/api/deps/status/([A-Za-z0-9_-]+)", path)
+        if match_deps:
+            self._send_json(api_deps_status(match_deps.group(1)))
+            return
         match_illust = re.fullmatch(r"/api/illust/(\d+)", path)
         if match_illust:
             self._send_json(api_illust_peek(match_illust.group(1)))
@@ -5776,6 +5805,14 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/stop-all":
             self._send_json(api_stop_all())
+            return
+        if path == "/api/deps/install":
+            self._send_json(api_deps_install(self._read_json()))
+            return
+        if path == "/api/inspect/local":
+            raw = self._read_raw(MAX_LOCAL_UPLOAD)
+            raw_name = urllib.parse.unquote(self.headers.get("X-File-Name") or "image")
+            self._send_json(api_inspect_local(raw_name, raw))
             return
         if path == "/api/related/start":
             self._send_json(api_related_start(self._read_json()))
@@ -5899,6 +5936,241 @@ class QuietThreadingHTTPServer(ThreadingHTTPServer):
         if isinstance(exc, (ConnectionResetError, ConnectionAbortedError, BrokenPipeError)):
             return
         super().handle_error(request, client_address)
+
+
+# ---------------------------------------------------------------------------
+# 可选组件：状态检测 + 一键安装
+# ---------------------------------------------------------------------------
+
+# 允许在这个页面里自动安装的包（别的包不认，避免变成任意命令执行）
+INSTALLABLE_PACKAGES = {
+    "pywebview": {
+        "name": "一键登录组件（pywebview）",
+        "why": "缺了它就只能手动粘贴授权码，不能弹出内置登录窗口",
+    },
+    "pillow": {
+        "name": "图片处理组件（Pillow）",
+        "why": "缺了它缩略图会退回原图，LSB 隐写深扫和动图转 gif 也用不了",
+    },
+}
+
+
+def _module_available(name):
+    try:
+        return importlib.util.find_spec(name) is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def _webview2_runtime_available():
+    """Windows 上检查 WebView2 运行时；其它平台返回 None（不适用）。"""
+    if os.name != "nt":
+        return None
+    candidates = [
+        os.path.join(os.environ.get("ProgramFiles(x86)", ""), "Microsoft", "EdgeWebView", "Application"),
+        os.path.join(os.environ.get("ProgramFiles", ""), "Microsoft", "EdgeWebView", "Application"),
+        os.path.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "EdgeWebView", "Application"),
+    ]
+    for path in candidates:
+        if path and os.path.isdir(path):
+            return True
+    try:
+        import winreg  # noqa: PLC0415 - 仅 Windows
+
+        key = r"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key) as handle:
+            winreg.QueryValueEx(handle, "pv")
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _pip_available():
+    if _module_available("pip"):
+        return True
+    try:
+        result = subprocess.run(
+            [sys.executable, "-m", "pip", "--version"],
+            capture_output=True, timeout=10,
+        )
+        return result.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def api_capabilities():
+    """页面要用的能力探测：缺什么组件、能不能自动装。"""
+    webview = _module_available("webview")
+    runtime = _webview2_runtime_available()
+    pillow = _module_available("PIL")
+    pip_ok = _pip_available()
+    items = [
+        {
+            "key": "pywebview",
+            "name": INSTALLABLE_PACKAGES["pywebview"]["name"],
+            "why": INSTALLABLE_PACKAGES["pywebview"]["why"],
+            "installed": webview,
+            "installable": pip_ok,
+            # Windows 上 pywebview 还依赖 WebView2 运行时
+            "needs": "WebView2 运行时" if os.name == "nt" and runtime is False else "",
+        },
+        {
+            "key": "pillow",
+            "name": INSTALLABLE_PACKAGES["pillow"]["name"],
+            "why": INSTALLABLE_PACKAGES["pillow"]["why"],
+            "installed": pillow,
+            "installable": pip_ok,
+            "needs": "",
+        },
+    ]
+    return {
+        "ok": True,
+        "python": sys.version.split()[0],
+        "platform": sys.platform,
+        "pip": pip_ok,
+        "webview2": runtime,
+        "items": items,
+        # 一键登录能不能用：pywebview 装了，且（Windows 下）WebView2 运行时在
+        "auto_login_ready": bool(webview and (runtime is not False)),
+    }
+
+
+def _drain_dep_task(task_id, proc):
+    record = None
+    with STATE.dep_tasks_lock:
+        record = STATE.dep_tasks.get(task_id)
+    if record is None:
+        return
+    try:
+        assert proc.stdout is not None
+        for raw in proc.stdout:
+            line = str(raw).rstrip()
+            if not line:
+                continue
+            with STATE.dep_tasks_lock:
+                if task_id in STATE.dep_tasks:
+                    STATE.dep_tasks[task_id]["log"].append(line[:300])
+                    if len(STATE.dep_tasks[task_id]["log"]) > 400:
+                        STATE.dep_tasks[task_id]["log"] = STATE.dep_tasks[task_id]["log"][-200:]
+        code = proc.wait(timeout=600)
+    except Exception:  # noqa: BLE001
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        code = -1
+    with STATE.dep_tasks_lock:
+        record = STATE.dep_tasks.get(task_id)
+        if record is None:
+            return
+        record["state"] = "done" if code == 0 else "fail"
+        record["exit_code"] = code
+        record["finished_at"] = time.time()
+
+
+def api_deps_install(payload):
+    """自动安装可选组件（只允许白名单里的包）。"""
+    package = str(payload.get("package") or "").strip().lower()
+    if package not in INSTALLABLE_PACKAGES:
+        raise PixivError(f"不支持自动安装 {package or '（空）'}", 400)
+    if not _pip_available():
+        raise PixivError("当前环境没有 pip，无法自动安装；请参考 README 手动安装", 400)
+    if _module_available("webview" if package == "pywebview" else "PIL"):
+        return {"ok": True, "already": True, "package": package}
+    with STATE.dep_tasks_lock:
+        for task_id, record in list(STATE.dep_tasks.items()):
+            if record.get("package") == package and record.get("state") == "running":
+                return {"ok": True, "task_id": task_id, "package": package, "reused": True}
+    command = [
+        sys.executable, "-m", "pip", "install", "--upgrade",
+        "--disable-pip-version-check", package,
+    ]
+    try:
+        proc = subprocess.Popen(
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+        )
+    except OSError as exc:
+        raise PixivError(f"启动 pip 失败：{exc}", 500) from exc
+    task_id = uuid.uuid4().hex[:12]
+    with STATE.dep_tasks_lock:
+        STATE.dep_tasks[task_id] = {
+            "package": package,
+            "proc": proc,
+            "state": "running",
+            "log": [],
+            "started_at": time.time(),
+            "finished_at": None,
+        }
+    threading.Thread(
+        target=_drain_dep_task, args=(task_id, proc), name=f"pip-{package}", daemon=True
+    ).start()
+    safe_print(f"[组件] 开始安装 {package}", flush=True)
+    return {"ok": True, "task_id": task_id, "package": package}
+
+
+def api_deps_status(task_id):
+    task_id = str(task_id or "").strip()
+    with STATE.dep_tasks_lock:
+        record = STATE.dep_tasks.get(task_id)
+        if record is None:
+            raise PixivError("安装任务不存在", 404)
+        state = record["state"]
+        log = list(record["log"][-40:])
+        package = record["package"]
+    if state == "running" and time.time() - record.get("started_at", 0) > 900:
+        try:
+            record["proc"].kill()
+        except OSError:
+            pass
+        state = "fail"
+    installed = _module_available("webview" if package == "pywebview" else "PIL")
+    return {
+        "ok": True,
+        "task_id": task_id,
+        "package": package,
+        "state": state,
+        "installed": installed,
+        "log": log,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 本地图片检查（不限于 Pixiv 下载的图）
+# ---------------------------------------------------------------------------
+
+MAX_LOCAL_UPLOAD = 64 * 1024 * 1024
+ALLOWED_UPLOAD_EXT = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".avif"}
+
+
+def api_inspect_local(filename, data):
+    """检查任意一张本地图片的元数据，不需要登录、不联网、不落盘到 output。"""
+    if _inspect_image is None:
+        raise PixivError("metadata_inspect.py 未加载，无法检查图片", 500)
+    if not data:
+        raise PixivError("没有收到图片内容", 400)
+    if len(data) > MAX_LOCAL_UPLOAD:
+        raise PixivError(f"图片超过 {MAX_LOCAL_UPLOAD // (1024 * 1024)} MB，暂不支持", 413)
+    name = str(filename or "image").strip().replace("\\", "/").split("/")[-1][:120] or "image"
+    suffix = os.path.splitext(name)[1].lower()
+    if suffix not in ALLOWED_UPLOAD_EXT:
+        raise PixivError(f"不支持的图片格式：{suffix or '未知'}", 400)
+    fd, temp_path = tempfile.mkstemp(prefix="inspect-", suffix=suffix)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+        result = _inspect_image(temp_path)
+    finally:
+        _silent_remove(temp_path)
+    result = dict(result or {})
+    result["filename"] = name
+    result["bytes"] = len(data)
+    return result
 
 
 def _probe_existing_instance(url):

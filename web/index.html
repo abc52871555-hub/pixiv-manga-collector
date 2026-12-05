@@ -33,6 +33,10 @@
       <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 14.5a10 10 0 0 1 14 0"/><path d="M6 11.5a6 6 0 0 1 8 0"/><path d="M9 8.5a2 2 0 0 1 2 0"/><circle cx="10" cy="14" r="1"/></svg>
       线路测试
     </button>
+    <button class="btn btn-quiet" id="inspectLocalBtn" type="button" title="检查本地任意一张图片的元数据">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="4.5"/><path d="m12 12 4 4"/></svg>
+      查本地图
+    </button>
     <button class="btn btn-quiet" id="openOutputTop" type="button" title="打开输出文件夹">
       <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6.5A2.5 2.5 0 0 1 5.5 4h3l1.6 2H15a2.5 2.5 0 0 1 2.5 2.5v5A2.5 2.5 0 0 1 15 16H5.5A2.5 2.5 0 0 1 3 13.5Z"/></svg>
       输出文件夹
@@ -453,9 +457,20 @@
     </div>
     <p class="field-note">通行密钥就是 Pixiv 的 refresh_token。推荐用下面的一键登录；也可以手动粘贴授权码，或从本机已保存的工具缓存导入。</p>
 
+    <section class="key-dialog-section" id="depBanner">
+      <h3>组件检查</h3>
+      <p class="field-note" id="depSummary">正在检查运行环境…</p>
+      <div class="key-dialog-actions">
+        <button class="btn btn-primary btn-sm" id="installDepsBtn" type="button" hidden>一键安装缺少的组件</button>
+        <button class="btn btn-quiet btn-sm" id="recheckDepsBtn" type="button">重新检查</button>
+        <span class="scan-status" id="depStatusText" role="status" aria-live="polite"></span>
+      </div>
+      <pre class="dep-log" id="depLog" hidden></pre>
+    </section>
+
     <section class="key-dialog-section">
-      <h3>一键登录（推荐）</h3>
-      <p class="field-note">会打开程序内置的 Pixiv 登录窗口。登录完成（含验证码 / 2FA）后会自动抓取授权码并提取通行密钥，不需要按 F12，也不用手动复制。</p>
+      <h3><span class="step-no">1</span>一键登录（推荐）</h3>
+      <p class="field-note" id="autoLoginHint">会打开程序内置的 Pixiv 登录窗口。登录完成（含验证码 / 2FA）后会自动抓取授权码并提取通行密钥，不需要按 F12，也不用手动复制。</p>
       <div class="key-dialog-actions">
         <button class="btn btn-primary" id="autoLoginBtn" type="button">打开登录窗口</button>
         <span class="scan-status" id="autoLoginStatus" role="status" aria-live="polite"></span>
@@ -463,8 +478,17 @@
     </section>
 
     <section class="key-dialog-section">
-      <h3><span class="step-no">1</span>手动提取（备用）</h3>
-      <p class="field-note">打开授权页登录后，浏览器会尝试跳转 <code>pixiv://</code>。按 F12 打开开发者工具的 Network 面板，找到 <code>callback?…code=…</code> 或 <code>pixiv://…</code> 请求，复制整段 URL 或 code 填到下面。code 约 30 秒内有效。</p>
+      <h3><span class="step-no">2</span>手动提取（一键登录用不了时）</h3>
+      <ol class="step-list">
+        <li>点下面的「打开 Pixiv 登录页」，在打开的页面里登录（有验证码 / 2FA 也一起输）。</li>
+        <li>登录成功后，浏览器会尝试跳转 <code>pixiv://…</code>，提示“无法打开”是<b>正常现象</b>，不用管它。</li>
+        <li>把地址栏里那整条链接复制下来（以 <code>pixiv://account/login?code=</code> 开头）。</li>
+        <li>粘贴到下面的输入框，点「提取通行密钥」。<b>授权码大约 30 秒内有效</b>，慢了就重新来一次。</li>
+      </ol>
+      <details class="hint-details">
+        <summary>地址栏里没有链接 / 想更稳妥的做法</summary>
+        <p class="field-note">在登录页按 F12 → Network（网络）面板 → 勾选 Preserve log → 登录；列表里找 <code>callback</code> 或 <code>pixiv://</code> 请求，右键 Copy link address，粘贴到下面同样可以。</p>
+      </details>
       <div class="key-dialog-actions">
         <button class="btn btn-primary btn-sm" id="extractOpenBtn" type="button">打开 Pixiv 登录页</button>
         <button class="btn btn-outline btn-sm" id="extractPasteBtn" type="button">从剪贴板读取</button>
@@ -481,7 +505,7 @@
     </section>
 
     <section class="key-dialog-section">
-      <h3><span class="step-no">2</span>从本机工具导入</h3>
+      <h3><span class="step-no">3</span>从本机工具导入</h3>
       <p class="field-note">扫描本程序密钥文件、gppt、pixiv-token-getter、Ez2Lazer 等常见缓存位置；只读取已知路径，不会上传。</p>
       <div class="key-source-list" id="keySourceList"></div>
       <div class="key-dialog-actions">
@@ -755,6 +779,24 @@
     </div>
   </div>
 </div>
+
+<dialog class="key-dialog" id="localDialog" aria-labelledby="localTitle">
+  <div class="key-dialog-inner">
+    <div class="key-dialog-head">
+      <h2 id="localTitle">检查本地图片</h2>
+      <button class="icon-btn" id="localClose" type="button" aria-label="关闭本地图片检查">×</button>
+    </div>
+    <p class="field-note">不限于 Pixiv 下载的图：把任意 AI 图或普通照片拖进来，查它有没有生成痕迹
+      （PNG 文本块、EXIF/XMP、ComfyUI workflow、NovelAI 隐写等）。
+      <b>不需要登录、不联网</b>，图片只在内存里过一遍，用完立即删除。</p>
+    <div class="drop-zone" id="localDrop">
+      <input type="file" id="localFile" accept="image/*" multiple hidden>
+      <button class="btn btn-primary" id="localPick" type="button">选择图片</button>
+      <p class="hint">也可以把图片直接拖到这里；支持 png / jpg / webp / gif / bmp / avif，单张 ≤ 64 MB</p>
+    </div>
+    <div class="local-results" id="localResults"></div>
+  </div>
+</dialog>
 
 <script src="/app.js" defer></script>
 </body>

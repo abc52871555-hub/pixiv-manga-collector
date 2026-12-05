@@ -26,6 +26,19 @@
     connectNote: $('#connectNote'),
     extractKeyBtn: $('#extractKeyBtn'),
     autoLoginBtn: $('#autoLoginBtn'),
+    depSummary: $('#depSummary'),
+    installDepsBtn: $('#installDepsBtn'),
+    recheckDepsBtn: $('#recheckDepsBtn'),
+    depStatusText: $('#depStatusText'),
+    depLog: $('#depLog'),
+    autoLoginHint: $('#autoLoginHint'),
+    inspectLocalBtn: $('#inspectLocalBtn'),
+    localDialog: $('#localDialog'),
+    localClose: $('#localClose'),
+    localDrop: $('#localDrop'),
+    localFile: $('#localFile'),
+    localPick: $('#localPick'),
+    localResults: $('#localResults'),
     autoLoginStatus: $('#autoLoginStatus'),
     libraryBtn: $('#libraryBtn'),
     libraryDialog: $('#libraryDialog'),
@@ -777,6 +790,238 @@
     }
   }
 
+  /* ── 组件检查 / 自动安装 ─────────────────────────── */
+
+  async function loadCapabilities() {
+    if (!els.depSummary) return;
+    els.depSummary.textContent = '正在检查运行环境…';
+    try {
+      const cap = await api('/api/capabilities');
+      state.capabilities = cap;
+      state.autoLoginReady = Boolean(cap.auto_login_ready);
+      const items = Array.isArray(cap.items) ? cap.items : [];
+      const missing = items.filter((item) => !item.installed);
+      const broken = items.filter((item) => item.installed && item.needs);
+      if (!missing.length && !broken.length) {
+        els.depSummary.textContent = `运行环境正常（Python ${cap.python}）：一键登录、缩略图、动图转 gif、隐写深扫都能用。`;
+        els.installDepsBtn.hidden = true;
+      } else {
+        const lines = [];
+        missing.forEach((item) => {
+          lines.push(`${item.name} 未安装${item.needs ? `（还需要 ${item.needs}）` : ''}：${item.why}`);
+        });
+        broken.forEach((item) => lines.push(`${item.name} 已装，但缺少 ${item.needs}`));
+        els.depSummary.textContent = lines.join('；')
+          + (cap.pip ? '。可以点右边按钮自动装。' : '。当前环境没有 pip，需要手动安装。');
+        els.installDepsBtn.hidden = !cap.pip || !missing.length;
+      }
+      els.autoLoginBtn.disabled = !cap.auto_login_ready || Boolean(state.autoLoginSession);
+      els.autoLoginBtn.textContent = cap.auto_login_ready ? '打开登录窗口' : '缺组件，用不了';
+      els.autoLoginHint.textContent = cap.auto_login_ready
+        ? '会打开程序内置的 Pixiv 登录窗口。登录完成（含验证码 / 2FA）后会自动抓取授权码并提取通行密钥，不需要按 F12，也不用手动复制。'
+        : '当前环境用不了一键登录（缺组件）。可以先点上面「一键安装缺少的组件」，装完它会自动变可用；或者直接用手动提取。';
+    } catch (err) {
+      els.depSummary.textContent = `环境检查失败：${err.message}`;
+    }
+  }
+
+  async function installMissingDeps() {
+    if (!els.installDepsBtn) return;
+    const cap = state.capabilities || {};
+    const items = Array.isArray(cap.items) ? cap.items : [];
+    const target = items.find((item) => !item.installed)
+      || items.find((item) => item.installed && item.needs);
+    if (!target) return;
+    els.installDepsBtn.disabled = true;
+    els.depLog.hidden = false;
+    els.depLog.textContent = `正在安装 ${target.name}…\n`;
+    els.depStatusText.textContent = '';
+    delete els.depStatusText.dataset.tone;
+    try {
+      const started = await api('/api/deps/install', { method: 'POST', body: { package: target.key } });
+      if (started.already) {
+        els.depStatusText.textContent = '已经装好了';
+        await loadCapabilities();
+        return;
+      }
+      pollDepTask(started.task_id, 0);
+    } catch (err) {
+      els.depStatusText.textContent = err.message;
+      els.depStatusText.dataset.tone = 'error';
+      els.installDepsBtn.disabled = false;
+    }
+  }
+
+  function pollDepTask(taskId, attempt) {
+    setTimeout(async () => {
+      try {
+        const data = await api(`/api/deps/status/${encodeURIComponent(taskId)}`);
+        if (Array.isArray(data.log) && data.log.length) {
+          els.depLog.textContent = data.log.join('\n');
+          els.depLog.scrollTop = els.depLog.scrollHeight;
+        }
+        if (data.state === 'running' && attempt < 80) {
+          pollDepTask(taskId, attempt + 1);
+          return;
+        }
+        if (data.state === 'done' && data.installed) {
+          els.depStatusText.textContent = '安装完成，可以用了';
+          els.depStatusText.dataset.tone = 'ok';
+          await loadCapabilities();
+        } else {
+          els.depStatusText.textContent = '安装没成功，可以按 README 手动装';
+          els.depStatusText.dataset.tone = 'error';
+        }
+        els.installDepsBtn.disabled = false;
+      } catch (err) {
+        if (attempt < 80) pollDepTask(taskId, attempt + 1);
+        else els.installDepsBtn.disabled = false;
+      }
+    }, attempt === 0 ? 800 : 1500);
+  }
+
+  /* ── 本地图片检查（不限于 Pixiv） ─────────────────── */
+
+  function openLocalDialog() {
+    if (!els.localDialog) return;
+    if (typeof els.localDialog.showModal === 'function') els.localDialog.showModal();
+    else els.localDialog.setAttribute('open', '');
+  }
+
+  function closeLocalDialog() {
+    if (!els.localDialog) return;
+    try {
+      els.localDialog.close();
+    } catch {
+      els.localDialog.removeAttribute('open');
+    }
+  }
+
+  async function uploadLocalImage(file) {
+    const response = await fetch('/api/inspect/local', {
+      method: 'POST',
+      headers: {
+        'X-API-Token': state.apiToken || '',
+        'X-File-Name': encodeURIComponent(file.name || 'image'),
+        'Content-Type': 'application/octet-stream',
+      },
+      body: file,
+    });
+    const text = await response.text();
+    let data = null;
+    try {
+      data = text ? JSON.parse(text) : {};
+    } catch {
+      throw new Error(`服务返回了非 JSON 内容（HTTP ${response.status}）`);
+    }
+    if (!response.ok || data.ok === false) {
+      throw new Error(data.error || `请求失败（HTTP ${response.status}）`);
+    }
+    return data;
+  }
+
+  function appendLocalLine(parent, label, value) {
+    if (value === undefined || value === null || value === '') return;
+    const line = document.createElement('p');
+    line.textContent = `${label}：${value}`;
+    parent.appendChild(line);
+  }
+
+  function renderLocalResult(container, result, file) {
+    container.textContent = '';
+    const head = document.createElement('div');
+    head.className = 'local-result-head';
+    const name = document.createElement('span');
+    name.className = 'local-result-name';
+    name.textContent = result.filename || file.name;
+    const verdict = document.createElement('span');
+    verdict.className = 'local-verdict';
+    if (result.damaged) {
+      verdict.classList.add('is-bad');
+      verdict.textContent = '文件损坏';
+    } else if (result.has_ai_markers) {
+      verdict.classList.add('is-hit');
+      verdict.textContent = '检出 AI 痕迹';
+    } else {
+      verdict.classList.add('is-clean');
+      verdict.textContent = result.has_metadata ? '有元数据，无 AI 痕迹' : '无元数据';
+    }
+    head.append(name, verdict);
+    container.appendChild(head);
+    appendLocalLine(container, '格式 / 体积', `${result.format || '未知'} · ${humanBytes(result.bytes || file.size)}`);
+    appendLocalLine(container, '证据', result.evidence || '（没有找到可读的证据文本）');
+    const markers = Array.isArray(result.generation_markers) ? result.generation_markers : [];
+    if (markers.length) {
+      const tags = document.createElement('div');
+      tags.className = 'local-tags';
+      markers.slice(0, 14).forEach((marker) => {
+        const chip = document.createElement('span');
+        chip.textContent = marker;
+        tags.appendChild(chip);
+      });
+      container.appendChild(tags);
+    }
+    const fields = result.fields && typeof result.fields === 'object' ? Object.keys(result.fields) : [];
+    if (fields.length) {
+      const detail = document.createElement('div');
+      detail.className = 'local-fields';
+      detail.textContent = `字段（${fields.length}）：${fields.slice(0, 12).join(' · ')}`;
+      container.appendChild(detail);
+    }
+    const notes = Array.isArray(result.notes) ? result.notes : [];
+    if (notes.length) {
+      const note = document.createElement('p');
+      note.textContent = `提示：${notes.slice(0, 3).join('；')}`;
+      container.appendChild(note);
+    }
+  }
+
+  async function inspectLocalFiles(fileList) {
+    const files = Array.from(fileList || []);
+    if (!files.length || !els.localResults) return;
+    for (const file of files) {
+      const card = document.createElement('div');
+      card.className = 'local-result';
+      const pending = document.createElement('p');
+      pending.textContent = `正在检查 ${file.name}…`;
+      card.appendChild(pending);
+      els.localResults.prepend(card);
+      try {
+        const data = await uploadLocalImage(file);
+        renderLocalResult(card, data, file);
+      } catch (err) {
+        card.textContent = '';
+        const line = document.createElement('p');
+        line.textContent = `${file.name}：${err.message}`;
+        card.appendChild(line);
+      }
+    }
+  }
+
+  function bindLocalInspector() {
+    if (!els.localDialog) return;
+    els.inspectLocalBtn.addEventListener('click', openLocalDialog);
+    els.localClose.addEventListener('click', closeLocalDialog);
+    els.localPick.addEventListener('click', () => els.localFile.click());
+    els.localFile.addEventListener('change', () => {
+      inspectLocalFiles(els.localFile.files);
+      els.localFile.value = '';
+    });
+    els.localDrop.addEventListener('dragover', (ev) => {
+      ev.preventDefault();
+      els.localDrop.classList.add('is-over');
+    });
+    els.localDrop.addEventListener('dragleave', () => els.localDrop.classList.remove('is-over'));
+    els.localDrop.addEventListener('drop', (ev) => {
+      ev.preventDefault();
+      els.localDrop.classList.remove('is-over');
+      if (ev.dataTransfer && ev.dataTransfer.files) inspectLocalFiles(ev.dataTransfer.files);
+    });
+    els.localDialog.addEventListener('click', (ev) => {
+      if (ev.target === els.localDialog) closeLocalDialog();
+    });
+  }
+
   function openExtractDialog() {
     els.extractStatus.textContent = '';
     els.extractCode.value = '';
@@ -791,6 +1036,7 @@
     }
     if (typeof els.keyDialog.showModal === 'function') els.keyDialog.showModal();
     else els.keyDialog.setAttribute('open', '');
+    loadCapabilities();
     refreshTokenSources();
     const fresh = state.extractSession && Date.now() - state.extractCreatedAt < 15 * 60 * 1000;
     if (fresh) {
@@ -4366,6 +4612,9 @@
     bindIdAction();
     bindStopAll();
     bindBrowseViewer();
+    bindLocalInspector();
+    if (els.installDepsBtn) els.installDepsBtn.addEventListener('click', installMissingDeps);
+    if (els.recheckDepsBtn) els.recheckDepsBtn.addEventListener('click', loadCapabilities);
     bindTagInput();
     bindSelectAll();
     renderPresets();
