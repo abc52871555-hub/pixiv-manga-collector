@@ -99,11 +99,16 @@
     panelAuthor: $('#panelAuthor'),
     authorInput: $('#authorInput'),
     tabBrowse: $('#tabBrowse'),
-    panelBrowse: $('#panelBrowse'),
-    browseSource: $('#browseSource'),
+    browseWindow: $('#browseWindow'),
+    browseSources: $('#browseSources'),
+    browseStatus: $('#browseStatus'),
+    browseFeed: $('#browseFeed'),
+    browseTagRow: $('#browseTagRow'),
+    browseMoreBtn: $('#browseMoreBtn'),
+    browseFootHint: $('#browseFootHint'),
+    browseCloseBtn: $('#browseCloseBtn'),
+    browseRefreshBtn: $('#browseRefreshBtn'),
     browseRankingMode: $('#browseRankingMode'),
-    browseTrending: $('#browseTrending'),
-    browseNote: $('#browseNote'),
     browseViewer: $('#browseViewer'),    bvTitle: $('#bvTitle'),
     bvMeta: $('#bvMeta'),
     bvImg: $('#bvImg'),
@@ -374,7 +379,7 @@
       els.relatedBatch.value = String(saved.relatedBatch);
     }
     if (Array.isArray(saved.tags)) state.tags = saved.tags.filter((t) => typeof t === 'string').slice(0, 20);
-    if (typeof saved.mode === 'string' && (saved.mode === 'tag' || saved.mode === 'similar' || saved.mode === 'related' || saved.mode === 'user' || saved.mode === 'browse')) setMode(saved.mode, false);
+    if (typeof saved.mode === 'string' && (saved.mode === 'tag' || saved.mode === 'similar' || saved.mode === 'related' || saved.mode === 'user')) setMode(saved.mode, false);
     renderTags();
     syncConcurrency();
   }
@@ -2335,38 +2340,28 @@
   /* ── 方向切换 ───────────────────────────────────── */
 
   function setMode(mode, persist = true) {
-    if (mode !== 'tag' && mode !== 'similar' && mode !== 'related'
-      && mode !== 'user' && mode !== 'browse') return;
+    if (mode !== 'tag' && mode !== 'similar' && mode !== 'related' && mode !== 'user') return;
     state.mode = mode;
     const isTag = mode === 'tag';
     const isRelated = mode === 'related';
     const isUser = mode === 'user';
-    const isBrowse = mode === 'browse';
     els.tabTag.classList.toggle('is-active', isTag);
     els.tabSimilar.classList.toggle('is-active', mode === 'similar');
     els.tabRelated.classList.toggle('is-active', isRelated);
     els.tabAuthor.classList.toggle('is-active', isUser);
-    els.tabBrowse.classList.toggle('is-active', isBrowse);
     els.tabTag.setAttribute('aria-selected', String(isTag));
     els.tabSimilar.setAttribute('aria-selected', String(mode === 'similar'));
     els.tabRelated.setAttribute('aria-selected', String(isRelated));
     els.tabAuthor.setAttribute('aria-selected', String(isUser));
-    els.tabBrowse.setAttribute('aria-selected', String(isBrowse));
     els.panelTag.hidden = !isTag;
     els.panelSimilar.hidden = !(mode === 'similar' || isRelated);
     els.panelAuthor.hidden = !isUser;
-    els.panelBrowse.hidden = !isBrowse;
     els.similarTagOptions.hidden = isRelated;
     els.relatedOptions.hidden = !isRelated;
     els.scanBtn.hidden = isRelated;
     els.relatedStartBtn.hidden = !isRelated;
-    if (els.scanBtn) {
-      els.scanBtn.textContent = isBrowse ? '开始逛' : '扫描匹配作品';
-    }
     if (els.idActionSwitch) els.idActionSwitch.hidden = isRelated;
     syncScanLabel();
-    if (isBrowse) loadTrendingTags();
-    syncRankingModeVisibility();
     updateNextButton();
     if (els.idNote) {
       els.idNote.textContent = isRelated
@@ -2378,7 +2373,7 @@
       els.seedNote.textContent = '';
     }
     updateCardHints();
-    if (isUser || isBrowse) {
+    if (isUser) {
       els.seedNote.hidden = true;
       els.seedNote.textContent = '';
     } else if (isTag) {
@@ -2390,15 +2385,9 @@
     if (persist) saveSettings();
   }
 
-  function syncRankingModeVisibility() {
-    if (!els.browseRankingMode) return;
-    const source = els.browseSource ? els.browseSource.value : 'ranking';
-    els.browseRankingMode.hidden = source !== 'ranking';
-  }
-
   function bindTabs() {
-    const tabs = [els.tabTag, els.tabSimilar, els.tabRelated, els.tabAuthor, els.tabBrowse];
-    const modes = ['tag', 'similar', 'related', 'user', 'browse'];
+    const tabs = [els.tabTag, els.tabSimilar, els.tabRelated, els.tabAuthor];
+    const modes = ['tag', 'similar', 'related', 'user'];
     tabs.forEach((tab, index) => {
       tab.addEventListener('click', () => setMode(modes[index]));
       tab.addEventListener('keydown', (ev) => {
@@ -2409,6 +2398,8 @@
         next.click();
       });
     });
+    // 「逛逛」不是标签页，点了直接开独立窗口
+    if (els.tabBrowse) els.tabBrowse.addEventListener('click', openBrowseWindow);
   }
 
   /* ── 标签输入 ───────────────────────────────────── */
@@ -2935,20 +2926,17 @@
 
   function currentPreviewPayload() {
     const isUser = state.mode === 'user';
-    const isBrowse = state.mode === 'browse';
     return {
       mode: state.mode,
       tags: state.mode === 'tag' ? state.tags : [],
       ids: (state.mode === 'similar' || state.mode === 'related') ? state.ids : [],
       user_id: isUser ? authorIdFromInput() : 0,
-      source: isBrowse && els.browseSource ? els.browseSource.value : '',
-      ranking_mode: isBrowse && els.browseRankingMode ? els.browseRankingMode.value : '',
       r18: els.r18Toggle.checked,
       work_type: getWorkType(),
       sort: els.sortSelect.value,
       limit: Number(els.limitSelect.value),
       min_bookmarks: Math.max(0, Number(els.bookmarkInput.value) || 0),
-      pages: isUser || isBrowse ? 2 : 5,
+      pages: isUser ? 2 : 5,
       seed_tag_limit: Number(els.seedTagLimit.value),
       include_related: els.includeRelated.checked,
       skip_existing: els.skipExisting.checked,
@@ -2996,8 +2984,7 @@
     setScanState(
       state.mode === 'similar' ? '正在提取画风标签并检索相似作品…'
         : state.mode === 'user' ? '正在拉取该作者的作品…'
-          : state.mode === 'browse' ? '正在逛 Pixiv…'
-            : '正在按标签检索作品…',
+          : '正在按标签检索作品…',
     );
     try {
       const data = await api('/api/preview', { method: 'POST', body: currentPreviewPayload() });
@@ -3020,11 +3007,10 @@
   function updateNextButton() {
     const isTag = state.mode === 'tag';
     const isUser = state.mode === 'user';
-    const isBrowse = state.mode === 'browse';
-    const canNext = state.itemsMode === state.mode && (isTag || isUser || isBrowse
+    const canNext = state.itemsMode === state.mode && (isTag || isUser
       ? Boolean(state.tagCursor) && state.items.length > 0
       : (state.mode === 'similar' || state.mode === 'related') && state.items.length > 0);
-    const exhausted = (isTag || isUser || isBrowse) ? !state.tagCursor : state.relatedExhausted;
+    const exhausted = (isTag || isUser) ? !state.tagCursor : state.relatedExhausted;
     [els.relatedNextBtn, els.relatedNextTop].forEach((button) => {
       if (!button) return;
       button.hidden = !canNext;
@@ -3105,7 +3091,7 @@
   }
 
   async function nextBatch() {
-    if (state.mode === 'tag' || state.mode === 'user' || state.mode === 'browse') {
+    if (state.mode === 'tag' || state.mode === 'user') {
       return nextTagBatch();
     }
     if (state.mode === 'similar') return nextSimilarBatch();
@@ -3251,7 +3237,7 @@
     state.itemsMode = state.mode;
     state.picked = new Map();
     items.forEach((item) => state.picked.set(item.id, true));
-    state.tagCursor = (state.mode === 'tag' || state.mode === 'user' || state.mode === 'browse')
+    state.tagCursor = (state.mode === 'tag' || state.mode === 'user')
       ? (data.next_cursor || '') : '';
     if (state.mode === 'similar') {
       state.relatedSession = null;
@@ -3264,8 +3250,7 @@
     els.grid.hidden = items.length === 0;
     els.selectAllWrap.hidden = items.length === 0;
     const summaryText = items.length
-      ? `共 ${items.length} 个作品，${state.mode === 'browse' ? '按榜单/新作顺序' : '按匹配度排序'}。`
-        + `左键点图片选中，${rightClickHint()}。`
+      ? `共 ${items.length} 个作品，按匹配度排序。左键点图片选中，${rightClickHint()}。`
       : '没有结果';
     state.resultSummaryText = summaryText;
     els.resultSummary.textContent = summaryText;
@@ -3308,16 +3293,61 @@
 
   /* ── 结果网格 ───────────────────────────────────── */
 
-  /* ── 逛逛：发现流 + 看大图 ───────────────────────── */
+  /* ── 逛逛：独立窗口的发现流 ─────────────────────── */
+
+  const BROWSE_LIMIT = 24;
+
+  function browseState() {
+    if (!state.browse) {
+      state.browse = {
+        source: 'recommended',
+        tag: '',
+        rankingMode: 'day',
+        cursor: '',
+        exhausted: false,
+        busy: false,
+        items: [],
+        users: [],
+        loaded: false,
+      };
+    }
+    return state.browse;
+  }
+
+  function openBrowseWindow() {
+    if (!els.browseWindow) return;
+    els.browseWindow.hidden = false;
+    document.body.classList.add('browse-open');
+    const bs = browseState();
+    if (!bs.loaded) {
+      loadBrowse(true);
+    } else {
+      renderBrowseFeed();
+    }
+  }
+
+  function closeBrowseWindow() {
+    if (!els.browseWindow) return;
+    els.browseWindow.hidden = true;
+    document.body.classList.remove('browse-open');
+    closeBrowseViewer();
+  }
+
+  function setBrowseSource(source, options = {}) {
+    const bs = browseState();
+    bs.source = source;
+    if (options.tag !== undefined) bs.tag = options.tag;
+    Array.from(els.browseSources.querySelectorAll('button')).forEach((button) => {
+      button.classList.toggle('is-active', button.dataset.source === source);
+    });
+    if (els.browseRankingMode) els.browseRankingMode.hidden = source !== 'ranking';
+    if (els.browseTagRow) els.browseTagRow.hidden = source !== 'tag';
+    if (source === 'tag') loadTrendingTags();
+    loadBrowse(true);
+  }
 
   async function loadTrendingTags(force = false) {
-    if (!els.browseTrending) return;
-    if (!state.connected) {
-      if (els.browseNote) {
-        els.browseNote.textContent = '连接账号后就能看热门标签，以及日榜/周榜/关注新作。';
-      }
-      return;
-    }
+    if (!els.browseTagRow) return;
     if (!force && state.trendingTags.length) {
       renderTrendingTags();
       return;
@@ -3327,25 +3357,244 @@
       state.trendingTags = Array.isArray(data.tags) ? data.tags : [];
       renderTrendingTags();
     } catch (err) {
-      if (els.browseNote) els.browseNote.textContent = `热门标签读取失败：${err.message}`;
+      if (els.browseStatus) els.browseStatus.textContent = `热门标签读取失败：${err.message}`;
     }
   }
 
   function renderTrendingTags() {
-    if (!els.browseTrending) return;
-    els.browseTrending.textContent = '';
-    state.trendingTags.slice(0, 24).forEach((entry) => {
+    if (!els.browseTagRow) return;
+    els.browseTagRow.textContent = '';
+    state.trendingTags.slice(0, 30).forEach((entry) => {
       const chip = document.createElement('button');
       chip.type = 'button';
       chip.className = 'chip';
       chip.textContent = entry.translated || entry.tag;
-      chip.title = `按标签「${entry.tag}」搜索`;
+      chip.title = `按标签「${entry.tag}」浏览`;
+      chip.dataset.tag = entry.tag;
       chip.addEventListener('click', () => {
-        addTags([entry.tag]);
-        setMode('tag');
-        scan();
+        const bs = browseState();
+        bs.tag = entry.tag;
+        Array.from(els.browseTagRow.querySelectorAll('button')).forEach((button) => {
+          button.classList.toggle('is-active', button.dataset.tag === entry.tag);
+        });
+        loadBrowse(true);
       });
-      els.browseTrending.appendChild(chip);
+      if (entry.tag === browseState().tag) chip.classList.add('is-active');
+      els.browseTagRow.appendChild(chip);
+    });
+  }
+
+  async function loadBrowse(reset) {
+    const bs = browseState();
+    if (bs.busy) return;
+    if (!reset && bs.exhausted) return;
+    bs.busy = true;
+    if (els.browseStatus) {
+      els.browseStatus.textContent = reset ? '正在加载…' : '正在加载更多…';
+    }
+    try {
+      const data = await api('/api/preview', {
+        method: 'POST',
+        body: {
+          mode: 'browse',
+          source: bs.source,
+          tag: bs.tag,
+          ranking_mode: bs.rankingMode,
+          limit: BROWSE_LIMIT,
+          pages: 2,
+          cursor: reset ? '' : bs.cursor,
+        },
+      });
+      const incoming = Array.isArray(data.items) ? data.items : [];
+      const incomingUsers = Array.isArray(data.users) ? data.users : [];
+      if (reset) {
+        bs.items = [];
+        bs.users = [];
+      }
+      const seenItems = new Set(bs.items.map((item) => item.id));
+      incoming.forEach((item) => {
+        if (!seenItems.has(item.id)) {
+          seenItems.add(item.id);
+          bs.items.push(item);
+        }
+      });
+      const seenUsers = new Set(bs.users.map((user) => user.id));
+      incomingUsers.forEach((user) => {
+        if (!seenUsers.has(user.id)) {
+          seenUsers.add(user.id);
+          bs.users.push(user);
+        }
+      });
+      bs.cursor = data.next_cursor || '';
+      bs.exhausted = Boolean(data.exhausted);
+      bs.loaded = true;
+      renderBrowseFeed();
+      const count = bs.source === 'users' ? bs.users.length : bs.items.length;
+      const unit = bs.source === 'users' ? '位画师' : '个作品';
+      if (els.browseStatus) {
+        els.browseStatus.textContent = count
+          ? `已加载 ${count} ${unit}${bs.exhausted ? '（到底了）' : '，继续下滑看更多'}`
+          : '没有内容，换一个入口试试';
+      }
+    } catch (err) {
+      if (els.browseStatus) els.browseStatus.textContent = err.message;
+      showToast(err.message, 'error');
+    } finally {
+      bs.busy = false;
+      if (els.browseFootHint) {
+        els.browseFootHint.textContent = bs.exhausted ? '已经到底了' : '';
+      }
+    }
+  }
+
+  function browseIllustCard(item) {
+    const card = document.createElement('article');
+    card.className = 'browse-card';
+    const thumb = document.createElement('button');
+    thumb.type = 'button';
+    thumb.className = 'browse-card-thumb';
+    thumb.title = '点开看大图';
+    if (item.thumb_url) {
+      const img = document.createElement('img');
+      img.loading = 'lazy';
+      img.decoding = 'async';
+      img.alt = '';
+      img.src = item.thumb_url;
+      img.addEventListener('error', () => img.removeAttribute('src'));
+      thumb.appendChild(img);
+    }
+    if (Number(item.x_restrict) > 0) {
+      const badge = document.createElement('span');
+      badge.className = 'browse-badge is-r18';
+      badge.textContent = 'R-18';
+      thumb.appendChild(badge);
+    }
+    if (item.already_downloaded) {
+      const badge = document.createElement('span');
+      badge.className = 'browse-badge is-local';
+      badge.textContent = '已下载';
+      thumb.appendChild(badge);
+    }
+    thumb.addEventListener('click', () => openBrowseViewer(item));
+    card.appendChild(thumb);
+
+    const body = document.createElement('div');
+    body.className = 'browse-card-body';
+    const title = document.createElement('h3');
+    title.textContent = item.title || `作品 ${item.id}`;
+    title.title = item.title || '';
+    const meta = document.createElement('p');
+    meta.textContent = `${item.author && item.author.name ? item.author.name : '未知作者'}`
+      + ` · ${Number(item.page_count) || 1} 页 · ♥ ${Number(item.bookmarks) || 0}`;
+    const actions = document.createElement('div');
+    actions.className = 'browse-card-actions';
+    const viewBtn = document.createElement('button');
+    viewBtn.type = 'button';
+    viewBtn.className = 'btn btn-outline btn-sm';
+    viewBtn.textContent = '看大图';
+    viewBtn.addEventListener('click', () => openBrowseViewer(item));
+    const pickBtn = document.createElement('button');
+    pickBtn.type = 'button';
+    pickBtn.className = 'btn btn-outline btn-sm';
+    pickBtn.textContent = item.already_downloaded ? '已在库' : '加入下载列表';
+    pickBtn.addEventListener('click', () => {
+      const exists = state.items.some((entry) => entry.id === item.id);
+      if (!exists) state.items = state.items.concat([item]);
+      state.picked.set(item.id, true);
+      renderGrid();
+      updateDownloadButton();
+      showToast(`已加入下载列表：${item.title || item.id}`);
+    });
+    actions.append(viewBtn, pickBtn);
+    body.append(title, meta, actions);
+    card.appendChild(body);
+    return card;
+  }
+
+  function browseUserCard(user) {
+    const card = document.createElement('article');
+    card.className = 'browse-card is-user';
+    const head = document.createElement('button');
+    head.type = 'button';
+    head.className = 'browse-user-head';
+    head.title = '看这个画师的作品';
+    if (user.thumb) {
+      const img = document.createElement('img');
+      img.loading = 'lazy';
+      img.alt = '';
+      img.src = user.thumb;
+      img.addEventListener('error', () => img.removeAttribute('src'));
+      head.appendChild(img);
+    }
+    head.addEventListener('click', () => {
+      closeBrowseWindow();
+      if (els.authorInput) els.authorInput.value = String(user.id);
+      setMode('user');
+      scan();
+    });
+    const info = document.createElement('div');
+    const name = document.createElement('h3');
+    name.textContent = user.name || `画师 ${user.id}`;
+    const account = document.createElement('p');
+    account.textContent = `@${user.account || user.id}`;
+    info.append(name, account);
+    head.appendChild(info);
+    card.appendChild(head);
+    if (Array.isArray(user.samples) && user.samples.length) {
+      const samples = document.createElement('div');
+      samples.className = 'browse-user-samples';
+      user.samples.forEach((src) => {
+        const img = document.createElement('img');
+        img.loading = 'lazy';
+        img.alt = '';
+        img.src = src;
+        img.addEventListener('error', () => img.removeAttribute('src'));
+        samples.appendChild(img);
+      });
+      card.appendChild(samples);
+    }
+    return card;
+  }
+
+  function renderBrowseFeed() {
+    if (!els.browseFeed) return;
+    const bs = browseState();
+    els.browseFeed.textContent = '';
+    const frag = document.createDocumentFragment();
+    if (bs.source === 'users') {
+      bs.users.forEach((user) => frag.appendChild(browseUserCard(user)));
+    } else {
+      bs.items.forEach((item) => frag.appendChild(browseIllustCard(item)));
+    }
+    els.browseFeed.appendChild(frag);
+    if (els.browseMoreBtn) els.browseMoreBtn.hidden = bs.exhausted || !(bs.items.length || bs.users.length);
+  }
+
+  function bindBrowseWindow() {
+    if (!els.browseWindow) return;
+    els.browseCloseBtn.addEventListener('click', closeBrowseWindow);
+    els.browseRefreshBtn.addEventListener('click', () => loadBrowse(true));
+    els.browseSources.addEventListener('click', (ev) => {
+      const button = ev.target.closest('button[data-source]');
+      if (!button) return;
+      if (button.dataset.source === browseState().source && browseState().loaded) return;
+      setBrowseSource(button.dataset.source);
+    });
+    els.browseRankingMode.addEventListener('change', () => {
+      browseState().rankingMode = els.browseRankingMode.value;
+      loadBrowse(true);
+    });
+    els.browseMoreBtn.addEventListener('click', () => loadBrowse(false));
+    els.browseFeed.addEventListener('scroll', () => {
+      const feed = els.browseFeed;
+      if (feed.scrollTop + feed.clientHeight < feed.scrollHeight - 500) return;
+      loadBrowse(false);
+    });
+    document.addEventListener('keydown', (ev) => {
+      if (!els.browseWindow || els.browseWindow.hidden) return;
+      if (ev.key === 'Escape' && (!state.browseViewer || els.browseViewer.hidden)) {
+        closeBrowseWindow();
+      }
     });
   }
 
@@ -3466,24 +3715,11 @@
       if (ev.key === 'ArrowLeft') showBrowsePage((state.browseViewer?.index || 0) - 1);
       if (ev.key === 'ArrowRight') showBrowsePage((state.browseViewer?.index || 0) + 1);
     });
-    if (els.browseSource) {
-      els.browseSource.addEventListener('change', () => {
-        syncRankingModeVisibility();
-        if (state.mode === 'browse') scan();
-      });
-    }
-    if (els.browseRankingMode) {
-      els.browseRankingMode.addEventListener('change', () => {
-        if (state.mode === 'browse') scan();
-      });
-    }
   }
 
   function syncScanLabel() {
     if (!els.scanBtn) return;
-    if (state.mode === 'browse') {
-      els.scanBtn.textContent = '开始逛';
-    } else if (state.mode === 'similar' && state.idAction === 'exact') {
+    if (state.mode === 'similar' && state.idAction === 'exact') {
       els.scanBtn.textContent = '只取这些';
     } else {
       els.scanBtn.textContent = '扫描匹配作品';
@@ -4694,6 +4930,7 @@
     bindIdAction();
     bindStopAll();
     bindBrowseViewer();
+    bindBrowseWindow();
     bindLocalInspector();
     bindSingleExtract();
     if (els.installDepsBtn) els.installDepsBtn.addEventListener('click', installMissingDeps);

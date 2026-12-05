@@ -859,6 +859,34 @@ class PixivClient:
             budget=budget,
         )
 
+    def illust_recommended(self, page_url=None, offset=0, budget=None):
+        """App 首页的「为你推荐」（按账号的浏览/收藏习惯算，不需要会员）。
+
+        对应 pixivpy 的 illust_recommended；返回里带 next_url，直接顺着翻。
+        """
+        if page_url:
+            return self.api_get(page_url, budget=budget)
+        return self.api_get(
+            "/v1/illust/recommended",
+            params={
+                "content_type": "illust",
+                "include_ranking_label": "true",
+                "filter": "for_android",
+                "offset": int(offset or 0),
+            },
+            budget=budget,
+        )
+
+    def user_recommended(self, page_url=None, offset=0, budget=None):
+        """「推荐画师」：返回 user_previews（每个里带 user 和几张预览图）。"""
+        if page_url:
+            return self.api_get(page_url, budget=budget)
+        return self.api_get(
+            "/v1/user/recommended",
+            params={"filter": "for_android", "offset": int(offset or 0)},
+            budget=budget,
+        )
+
 
 # ---------------------------------------------------------------------------
 # 全局状态
@@ -1734,14 +1762,55 @@ def _browse_state_decode(cursor):
     return data if isinstance(data, dict) else None
 
 
+BROWSE_SOURCES = ("recommended", "ranking", "new", "follow", "users", "tag")
+
+
+def _build_user_card(preview):
+    """把 user_previews 的一条转成前端画师卡。"""
+    user = get(preview, "user", default={}) or {}
+    images = get(user, "profile_image_urls", "profileImageUrls", default={}) or {}
+    thumb = images.get("medium") or images.get("px_170x170") or ""
+    illusts = get(preview, "illusts", default=[]) or []
+    samples = [illust_thumb_url(item) for item in illusts[:3] if isinstance(item, dict)]
+    return {
+        "id": _int(get(user, "id", default=0)),
+        "name": str(get(user, "name", default="") or ""),
+        "account": str(get(user, "account", default="") or ""),
+        "thumb": "/api/thumb?u=" + urllib.parse.quote(str(thumb), safe="") if thumb else "",
+        "samples": samples,
+        "preview_count": len(illusts),
+    }
+
+
+def _browse_fetch(client, source, state, tag, ranking_mode, budget):
+    """按来源取一页数据（统一封装，翻页状态放在 state 里）。"""
+    page_url = state.get("next_url") or None
+    if source == "ranking":
+        return client.illust_ranking(ranking_mode, state.get("offset", 0), budget=budget)
+    if source == "recommended":
+        return client.illust_recommended(page_url, state.get("offset", 0), budget=budget)
+    if source == "new":
+        return client.illust_new(state.get("max_id") or None, budget=budget)
+    if source == "follow":
+        return client.illust_follow(state.get("offset", 0), budget=budget)
+    if source == "users":
+        return client.user_recommended(page_url, state.get("offset", 0), budget=budget)
+    if page_url:
+        return client.search_illust(tag, budget=budget, page_url=page_url)
+    return client.search_illust(tag, sort="date_desc", budget=budget)
+
+
 def preview_by_browse(client, payload, budget, warnings):
-    """像逛 P 站一样浏览：排行榜 / 新作 / 关注新作（对应客户端项目的首页）。
+    """像逛 P 站一样浏览：为你推荐 / 排行榜 / 新作 / 关注 / 推荐画师 / 标签。
 
     只读接口，不动账号数据；翻页状态编码进 cursor，余量仍走 carry 机制。
     """
-    source = str(payload.get("source") or "ranking").lower()
-    if source not in ("ranking", "new", "follow"):
-        source = "ranking"
+    source = str(payload.get("source") or "recommended").lower()
+    if source not in BROWSE_SOURCES:
+        source = "recommended"
+    tag = str(payload.get("tag") or "").strip()
+    if source == "tag" and not tag:
+        source = "recommended"
     ranking_mode = str(payload.get("ranking_mode") or "day").lower()
     if ranking_mode not in RANKING_MODES:
         ranking_mode = "day"
@@ -1767,26 +1836,20 @@ def preview_by_browse(client, payload, budget, warnings):
             state = decoded
 
     raw_illusts = []
+    users = []
     if carry is not None:
         raw_illusts = list(carry.get("raw") or [])
+        users = list(carry.get("users") or [])
         state = carry.get("state") or {}
     else:
         seen = set()
+        seen_users = set()
         for page_index in range(pages):
             if budget.left() <= 0:
                 warnings.append("预览 API 调用次数达到上限，已停止继续翻页")
                 break
             try:
-                if source == "ranking":
-                    data = client.illust_ranking(
-                        ranking_mode, state.get("offset", 0), budget=budget
-                    )
-                    state["offset"] = int(state.get("offset", 0)) + 30
-                elif source == "new":
-                    data = client.illust_new(state.get("max_id") or None, budget=budget)
-                else:
-                    data = client.illust_follow(state.get("offset", 0), budget=budget)
-                    state["offset"] = int(state.get("offset", 0)) + 30
+                data = _browse_fetch(client, source, state, tag, ranking_mode, budget)
             except PixivError as exc:
                 if page_index == 0:
                     if source == "ranking" and "400" in str(exc):
@@ -1797,6 +1860,32 @@ def preview_by_browse(client, payload, budget, warnings):
                     raise
                 warnings.append(f"第 {page_index + 1} 页获取失败：{exc}")
                 break
+
+            next_url = get(data, "next_url", "nextUrl", default=None)
+            if next_url:
+                state["next_url"] = next_url
+            else:
+                state.pop("next_url", None)
+
+            if source == "users":
+                previews = get(data, "user_previews", "userPreviews", default=[]) or []
+                fresh = 0
+                for preview in previews:
+                    if not isinstance(preview, dict):
+                        continue
+                    card = _build_user_card(preview)
+                    if card["id"] <= 0 or card["id"] in seen_users:
+                        continue
+                    seen_users.add(card["id"])
+                    users.append(card)
+                    fresh += 1
+                if not previews or fresh == 0:
+                    state = {}
+                    break
+                if not next_url:
+                    state["offset"] = int(state.get("offset", 0)) + 30
+                continue
+
             illusts = get(data, "illusts", default=[]) or []
             fresh = 0
             for illust in illusts:
@@ -1810,8 +1899,11 @@ def preview_by_browse(client, payload, budget, warnings):
                 last_id = _int(get(illusts[-1], "id", default=0))
                 if last_id > 0:
                     state["max_id"] = last_id
+            elif not next_url:
+                # 没有 next_url 的接口（榜单/关注）用 offset 往前推
+                state["offset"] = int(state.get("offset", 0)) + 30
             if not illusts or fresh == 0:
-                # 榜单/关注/新作都翻到头了
+                # 翻到头了
                 state = {}
                 break
 
@@ -1829,8 +1921,17 @@ def preview_by_browse(client, payload, budget, warnings):
         items = list(carry.get("items") or []) + items
     surplus = items[limit:]
     items = items[:limit]
-    if surplus:
-        token = _carry_put({"items": surplus, "raw": [], "state": state})
+
+    surplus_users = users[limit:] if source == "users" else []
+    users = users[:limit] if source == "users" else []
+
+    if surplus or surplus_users:
+        token = _carry_put({
+            "items": surplus,
+            "users": surplus_users,
+            "raw": [],
+            "state": state,
+        })
         cursor_out = _PREVIEW_CARRY_PREFIX + token
     elif state:
         cursor_out = _browse_state_encode(state)
@@ -1841,9 +1942,11 @@ def preview_by_browse(client, payload, budget, warnings):
         "mode": "browse",
         "source": source,
         "ranking_mode": ranking_mode if source == "ranking" else "",
+        "tag": tag if source == "tag" else "",
         "items": items,
+        "users": users,
         "seed": {"tags": [], "ids": [], "warnings": []},
-        "candidates": len(raw_illusts),
+        "candidates": len(raw_illusts) or len(users),
         "next_cursor": cursor_out,
         "exhausted": not bool(cursor_out),
     }
@@ -2351,6 +2454,8 @@ def do_preview(payload):
         "ok": True,
         "mode": result["mode"],
         "items": result["items"],
+        # 「推荐画师」这类来源返回的是画师卡而不是作品卡
+        "users": result.get("users", []),
         "seed": result["seed"],
         "stats": {
             "candidates": result["candidates"],

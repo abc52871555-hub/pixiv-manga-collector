@@ -90,7 +90,7 @@
         <button class="tab" id="tabSimilar" role="tab" aria-selected="false" aria-controls="panelSimilar" type="button">按作品找相似</button>
         <button class="tab" id="tabRelated" role="tab" aria-selected="false" aria-controls="panelSimilar" type="button">相关推荐</button>
         <button class="tab" id="tabAuthor" role="tab" aria-selected="false" aria-controls="panelAuthor" type="button">按作者</button>
-        <button class="tab" id="tabBrowse" role="tab" aria-selected="false" aria-controls="panelBrowse" type="button">逛逛</button>
+        <button class="tab tab-launch" id="tabBrowse" type="button" title="打开逛逛窗口">逛逛 ↗</button>
       </div>
 
       <div class="tab-panel" id="panelTag" role="tabpanel" aria-labelledby="tabTag">
@@ -176,32 +176,6 @@
           </div>
           <p class="field-note">拉取该作者的最新作品；「下一批」沿翻页继续，不会重复。
             只会拿到公开作品，私密和仅关注可见的作品不会出现。</p>
-        </div>
-      </div>
-
-      <div class="tab-panel" id="panelBrowse" role="tabpanel" aria-labelledby="tabBrowse" hidden>
-        <div class="field">
-          <label for="browseSource">看什么</label>
-          <div class="input-row">
-            <select id="browseSource">
-              <option value="ranking" selected>排行榜</option>
-              <option value="new">全站新作</option>
-              <option value="follow">关注的人</option>
-            </select>
-            <select id="browseRankingMode">
-              <option value="day" selected>日榜</option>
-              <option value="week">周榜</option>
-              <option value="month">月榜</option>
-              <option value="week_rookie">新人榜</option>
-              <option value="week_original">原创榜</option>
-            </select>
-          </div>
-          <div class="chips" id="browseTrending" aria-label="热门标签" aria-live="polite"></div>
-          <p class="field-note" id="browseNote">
-            排行榜不需要输入；点标签可以直接按该标签搜索。
-            <strong>双击作品缩略图看大图</strong>（只走代理显示，不会下载），
-            关注新作需要你的账号本身有关注的人。
-          </p>
         </div>
       </div>
     </section>
@@ -771,6 +745,46 @@
 </dialog>
 
 <div class="card-menu" id="cardMenu" role="menu" hidden></div>
+
+<div class="browse-window" id="browseWindow" hidden>
+  <header class="browse-head">
+    <div class="browse-head-title">
+      <h2>逛逛 Pixiv</h2>
+      <p class="hint" id="browseStatus">正在打开…</p>
+    </div>
+    <div class="browse-head-actions">
+      <button class="btn btn-outline btn-sm" id="browseRefreshBtn" type="button">刷新</button>
+      <button class="icon-btn" id="browseCloseBtn" type="button" aria-label="关闭逛逛窗口">×</button>
+    </div>
+  </header>
+
+  <nav class="browse-sources" id="browseSources" aria-label="逛逛来源">
+    <button type="button" data-source="recommended" class="is-active">为你推荐</button>
+    <button type="button" data-source="ranking">排行榜</button>
+    <button type="button" data-source="new">新作</button>
+    <button type="button" data-source="follow">关注</button>
+    <button type="button" data-source="users">推荐画师</button>
+    <button type="button" data-source="tag">标签</button>
+  </nav>
+
+  <div class="browse-options">
+    <select id="browseRankingMode" aria-label="榜单类型" hidden>
+      <option value="day" selected>日榜</option>
+      <option value="week">周榜</option>
+      <option value="month">月榜</option>
+      <option value="week_rookie">新人榜</option>
+      <option value="week_original">原创榜</option>
+    </select>
+    <div class="chips" id="browseTagRow" aria-label="热门标签" hidden></div>
+  </div>
+
+  <div class="browse-feed" id="browseFeed"></div>
+
+  <footer class="browse-foot">
+    <button class="btn btn-outline btn-sm" id="browseMoreBtn" type="button" hidden>加载更多</button>
+    <span class="hint" id="browseFootHint"></span>
+  </footer>
+</div>
 
 <div class="library-viewer" id="browseViewer" hidden>
   <div class="library-viewer-head">

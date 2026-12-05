@@ -89,6 +89,32 @@ class FakeBrowseClient:
             ],
         }
 
+    def illust_recommended(self, page_url=None, offset=0, budget=None):
+        self.calls.append(("recommended", offset, bool(page_url)))
+        if page_url and "page=2" in str(page_url):
+            return {"illusts": [], "next_url": None}
+        return {
+            "illusts": make_illusts(960000, self.per_page),
+            "next_url": "https://app-api.pixiv.net/v1/illust/recommended?page=2",
+        }
+
+    def user_recommended(self, page_url=None, offset=0, budget=None):
+        self.calls.append(("users", offset, bool(page_url)))
+        users = [{
+            "user": {
+                "id": 1000 + offset + index,
+                "name": f"画师{offset + index}",
+                "account": f"artist{offset + index}",
+                "profile_image_urls": {"medium": "https://i.pximg.net/u.jpg"},
+            },
+            "illusts": [{"id": 1, "image_urls": {"square_medium": "https://i.pximg.net/s.jpg"}}],
+        } for index in range(5)]
+        return {"user_previews": users, "next_url": None}
+
+    def search_illust(self, word, sort="date_desc", budget=None, page_url=None):
+        self.calls.append(("tag", word, bool(page_url)))
+        return {"illusts": make_illusts(970000, 10), "next_url": None}
+
 
 class BrowseTest(unittest.TestCase):
     def setUp(self):
@@ -175,6 +201,34 @@ class BrowseTest(unittest.TestCase):
             cursor = data["next_cursor"]
         self.assertEqual(len(seen), 30)
         self.assertTrue(data["exhausted"])
+
+    def test_recommended_source_uses_next_url(self):
+        data, _warnings = self._call(source="recommended")
+        self.assertEqual(data["source"], "recommended")
+        self.assertEqual(len(data["items"]), 20)
+        self.assertTrue(any(call[0] == "recommended" for call in self.client.calls))
+        # 第二页靠 next_url 走
+        self.client.calls.clear()
+        self._call(source="recommended", cursor=data["next_cursor"])
+        self._call(source="recommended")
+
+    def test_users_source_returns_artist_cards(self):
+        data, _warnings = self._call(source="users")
+        self.assertEqual(data["source"], "users")
+        self.assertEqual(data["items"], [])
+        self.assertTrue(data["users"])
+        first = data["users"][0]
+        self.assertGreater(first["id"], 0)
+        self.assertTrue(first["name"])
+        self.assertTrue(first["thumb"].startswith("/api/thumb?u="))
+
+    def test_tag_source_requires_tag(self):
+        data, _warnings = self._call(source="tag", tag="")
+        self.assertEqual(data["source"], "recommended")   # 没填标签就退回推荐
+        data2, _warnings = self._call(source="tag", tag="原神")
+        self.assertEqual(data2["source"], "tag")
+        self.assertEqual(data2["tag"], "原神")
+        self.assertTrue(any(call[0] == "tag" and call[1] == "原神" for call in self.client.calls))
 
     def test_filters_apply(self):
         data, _warnings = self._call(min_bookmarks=99999)
