@@ -216,6 +216,41 @@ class TestRefresh(IndexTestCase):
             again.close()
 
 
+class TestAddDir(IndexTestCase):
+    """下载完单个作品后单条入库，不必为它重扫全库。"""
+
+    def test_add_dir_registers_without_rescan(self):
+        idx = LibraryIndex(self.root, ttl=60)
+        try:
+            self.assertEqual(idx.downloaded_ids(), set())
+            base = self.make_work("AI元数据扫描/s/batch_001/3601_刚下完", 3601, pages=3)
+            self.assertEqual(idx.add_dir(base), 3601)
+            self.assertIn(3601, idx.downloaded_ids())
+            self.assertEqual(idx.page_files(3601), 3)
+        finally:
+            idx.close()
+
+    def test_add_dir_ignores_non_work_directory(self):
+        os.makedirs(os.path.join(self.root, "AI元数据扫描", "s", "batch_001"))
+        self.assertIsNone(self.idx.add_dir(os.path.join(self.root, "AI元数据扫描")))
+        self.assertIsNone(self.idx.add_dir(os.path.join(self.root, "AI元数据扫描", "s", "batch_001")))
+
+    def test_retitled_copy_moves_main_record(self):
+        """Pixiv 改标题会生成 {@code {id}_新标题} 目录，主记录应跟着换、旧的记成副本。"""
+        old = self.make_work("作品/3701_旧标题", 3701, pages=2)
+        idx = LibraryIndex(self.root, ttl=60)
+        try:
+            idx.refresh()
+            self.assertEqual(idx.get(3701)["dir_name"], "3701_旧标题")
+            new = self.make_work("作品/3701_新标题", 3701, pages=2)
+            self.assertEqual(idx.add_dir(new), 3701)
+            self.assertEqual(idx.get(3701)["dir_name"], "3701_新标题")
+            dupes = idx.duplicates()
+            self.assertTrue(any("旧标题" in item["dir_rel"] for item in dupes))
+        finally:
+            idx.close()
+
+
 class TestFallback(IndexTestCase):
     def test_brute_force_matches_index(self):
         self.make_work("3301_a", 3301)

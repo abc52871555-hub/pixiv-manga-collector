@@ -47,6 +47,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import requests
 
+import library_index
+
 try:
     from metadata_inspect import inspect_image as _inspect_image
 except Exception:  # noqa: BLE001 - 元数据模块缺失时仍可运行其他功能
@@ -291,16 +293,80 @@ def guess_ext(content_type, url):
     return ".jpg"
 
 
-def find_work_dir(work_id):
-    """在 output 下查找 {id}_标题 目录；找不到返回 None。"""
-    prefix = f"{work_id}_"
+def _library_index():
+    """取作品索引；索引不可用时返回 None，调用方退回扫盘逻辑。"""
     try:
-        with os.scandir(OUTPUT_DIR) as it:
-            for entry in it:
-                if entry.is_dir() and entry.name.startswith(prefix):
-                    return entry.path
-    except OSError:
+        return library_index.index(STATE.output_dir or OUTPUT_DIR)
+    except Exception:  # noqa: BLE001 - 索引是加速层，坏了不能拖垮主流程
+        return None
+
+
+def _register_work_dir(work_dir):
+    """下载 / 检查完一个作品目录后，把它单条写进索引，不必重扫全库。"""
+    if not work_dir:
+        return
+    index = _library_index()
+    if index is None:
+        return
+    try:
+        index.add_dir(work_dir)
+    except Exception:  # noqa: BLE001 - 索引写入失败不影响已下载的文件
         pass
+
+
+def _forget_work_dir(work_id):
+    """作品被删掉后同步索引：立刻摘掉记录，并标记下次访问重扫。
+
+    标记重扫是必要的 —— 同一 id 可能还有别的副本目录留在盘上，重扫会把它们重新认出来。
+    """
+    index = _library_index()
+    if index is None:
+        return
+    try:
+        index.forget(work_id)
+        index.invalidate()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _init_library_index():
+    """启动时建好作品索引，并预热一次（后台线程，别拖慢服务启动）。"""
+    try:
+        index = library_index.index(STATE.output_dir or OUTPUT_DIR)
+    except Exception as exc:  # noqa: BLE001
+        safe_print(f"  作品索引 : 不可用（{exc}），退回扫盘模式")
+        return None
+
+    def warm():
+        try:
+            stats = index.refresh(force=True)
+            safe_print(f"  作品索引 : {stats['works']} 个作品 / {stats['pages']} 页 / "
+                       f"{format_bytes(stats['bytes'])}（{index.db_path}）")
+            if stats["dupes"]:
+                safe_print(f"             另有 {stats['dupes']} 个同 id 副本目录")
+        except Exception as exc:  # noqa: BLE001
+            safe_print(f"  作品索引 : 预热失败（{exc}）")
+
+    threading.Thread(target=warm, name="library-index-warm", daemon=True).start()
+    return index
+
+
+def find_work_dir(work_id):
+    """在 output 下查找 {id}_标题 目录（任意深度）；找不到返回 None。
+
+    走索引：索引每次刷新都扫全盘，所以"索引里没有"就是真的没有，
+    不能再补一次全盘 walk —— 否则准备阶段每个作品都要 walk 一遍库。
+    """
+    work_id = int(work_id)
+    index = _library_index()
+    if index is not None:
+        try:
+            return index.work_dir(work_id)
+        except Exception:  # noqa: BLE001 - 索引坏了退回扫盘
+            pass
+    for found_id, candidate, _depth in library_index.iter_work_dirs(STATE.output_dir or OUTPUT_DIR):
+        if found_id == work_id:
+            return candidate
     return None
 
 
@@ -320,19 +386,17 @@ def count_page_files(directory, work_id):
 
 
 def scan_downloaded_ids():
-    """扫描 output 下所有已存在的作品 id（目录名形如 123456_标题）。"""
-    ids = set()
-    try:
-        with os.scandir(OUTPUT_DIR) as it:
-            for entry in it:
-                if not entry.is_dir():
-                    continue
-                m = re.match(r"^(\d+)_", entry.name)
-                if m:
-                    ids.add(int(m.group(1)))
-    except OSError:
-        pass
-    return ids
+    """output 下所有已存在作品的 id（任意深度，目录名形如 123456_标题）。
+
+    走索引：一次刷新覆盖全库，之后是 SQLite 查询；索引不可用才退回扫盘。
+    """
+    index = _library_index()
+    if index is not None:
+        try:
+            return index.downloaded_ids()
+        except Exception:  # noqa: BLE001 - 索引坏了退回扫盘
+            pass
+    return library_index.brute_force_ids(STATE.output_dir or OUTPUT_DIR)
 
 
 def _silent_remove(path):
@@ -2070,6 +2134,7 @@ class DownloadJob:
             with self.lock:
                 self.current = [entry for entry in self.current if entry is not current]
             self._write_info(item, work_dir)
+            _register_work_dir(work_dir)
 
     def _fetch_page(self, work_id, index, page, work_dir):
         """下载单页，支持 .part 断点续传；失败重试 2 次；原图失败回退 large。"""
@@ -4362,13 +4427,14 @@ def api_library_delete(payload):
     for rel_path in dirs:
         try:
             target = _resolve_library_work_dir(rel_path)
-            # 禁止删除整个 output、扫描根目录或会话根目录
-            if target == root or os.path.dirname(target) == root and not os.path.isfile(
-                os.path.join(target, "info.json")
-            ):
+            # 只允许删真正的作品目录：目录名必须是 {id} 或 {id}_{标题}，
+            # 且里面有页文件或 info.json。不再用"是不是 output 的直接子目录"来猜。
+            work_id = library_index.is_work_dir(target)
+            if target == root or work_id is None:
                 raise PixivError("拒绝删除非作品目录", 400)
             shutil.rmtree(target)
             deleted.append(os.path.relpath(target, root).replace("\\", "/"))
+            _forget_work_dir(work_id)
             # 清理变空的 batch 目录
             parent = os.path.dirname(target)
             while parent != root and os.path.basename(parent).startswith("batch_"):
@@ -4771,6 +4837,7 @@ def main(argv=None):
     STATE.output_dir = OUTPUT_DIR
     STATE.settings = load_settings()
     apply_current_network()
+    _init_library_index()
 
     key_path, key_data = load_key_file(args.key_file)
     url = f"http://127.0.0.1:{args.port}"

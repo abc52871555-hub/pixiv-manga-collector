@@ -200,6 +200,21 @@ def brute_force_ids(root: str) -> Set[int]:
     return {work_id for work_id, _path, _depth in iter_work_dirs(root)}
 
 
+def is_work_dir(path: str) -> Optional[int]:
+    """判断一个目录是不是作品目录，是则返回作品 id。
+
+    判定标准和索引一致（目录名 ``{id}_{标题}`` 且里面有页文件或 info.json），
+    所以删除操作可以拿它当守卫，不再靠"是不是 output 的直接子目录"猜。
+    """
+    path = os.path.abspath(path or "")
+    name = os.path.basename(path)
+    m = WORK_NAME_RE.match(name)
+    if not m:
+        return None
+    work_id = int(m.group(1))
+    return work_id if _probe_work_dir(path, work_id) is not None else None
+
+
 # ---------------------------------------------------------------------------
 # 索引
 # ---------------------------------------------------------------------------
@@ -555,6 +570,59 @@ class LibraryIndex:
                 return []
         keys = ["work_id", "dir_rel", "dir_name", "page_files", "size_bytes"]
         return [dict(zip(keys, row)) for row in rows]
+
+    def add_dir(self, path: str) -> Optional[int]:
+        """单个作品目录写进索引，下载完立刻可用，不用为它重扫全库。"""
+        path = os.path.abspath(path or "")
+        name = os.path.basename(path)
+        m = WORK_NAME_RE.match(name)
+        if not m:
+            return None
+        work_id = int(m.group(1))
+        probe = _probe_work_dir(path, work_id)
+        if probe is None:
+            return None
+        rel = _relpath(path, self.root)
+        try:
+            dir_mtime = os.stat(path).st_mtime
+        except OSError:
+            dir_mtime = 0.0
+        row = {
+            "work_id": work_id,
+            "dir_rel": rel,
+            "dir_name": name,
+            "title": m.group(2) or "",
+            "depth": rel.count("/") if rel else 0,
+            "dir_mtime": dir_mtime,
+            "indexed_at": time.time(),
+            **probe,
+        }
+        with self._lock:
+            if self.conn is None:
+                return None
+            try:
+                with self.conn:
+                    # 同一 id 之前指向别的目录（标题变了）：把旧主记录降级成副本
+                    old = self.conn.execute(
+                        "SELECT dir_rel, dir_name, page_files, size_bytes FROM works WHERE work_id = ?",
+                        (work_id,),
+                    ).fetchone()
+                    if old and old[0] != rel:
+                        self.conn.execute(
+                            "INSERT OR REPLACE INTO dupes(work_id, dir_rel, dir_name, page_files, "
+                            "size_bytes, seen_at) VALUES(?,?,?,?,?,?)",
+                            (work_id, old[0], old[1], old[2], old[3], time.time()),
+                        )
+                    self.conn.execute(
+                        "INSERT OR REPLACE INTO works(work_id, dir_rel, dir_name, title, pages, "
+                        "page_files, has_info, has_scan, size_bytes, depth, dir_mtime, indexed_at) "
+                        "VALUES(:work_id, :dir_rel, :dir_name, :title, :pages, :page_files, "
+                        ":has_info, :has_scan, :size_bytes, :depth, :dir_mtime, :indexed_at)",
+                        self._fill_defaults(row),
+                    )
+            except sqlite3.Error:
+                return None
+        return work_id
 
     def forget(self, work_id: int) -> None:
         """立刻删掉某作品的索引记录，让调用方拿到"刚删完"的一致视图。
