@@ -26,6 +26,7 @@
 
 from __future__ import annotations
 
+import collections
 import io
 import json
 import os
@@ -52,10 +53,16 @@ MAX_FIELDS = 200                       # fields 条目上限，防止恶意文�
 MAX_CHUNKS = 100000                    # chunk / segment 数量上限
 MAX_SEGMENT_READ = 32 * 1024 * 1024    # 单个 chunk/segment 最大处理字节数
 MAX_DECOMPRESSED = 4 * 1024 * 1024     # zlib 解压文本上限，防 zip bomb
+# 单张图的解压总量上限：只限单块的话，一万多个合法的小块就能拼出几十 GB
+MAX_TOTAL_DECOMPRESSED = 16 * 1024 * 1024
 MAX_EXIF_IFD_ENTRIES = 1000            # 单个 IFD 条目上限
 MAX_EXIF_VALUE = 8 * 1024 * 1024       # 单个 EXIF 值上限
+# 整张图的 EXIF 累计读取上限 + IFD 数量上限（真实文件只有 IFD0/ExifIFD/GPS 三个）
+MAX_TOTAL_EXIF_VALUE = 8 * 1024 * 1024
+MAX_EXIF_IFDS = 16
 MAX_SCAN_BYTES = 64 * 1024 * 1024      # printable 兜底扫描覆盖的字节数
 MAX_SCAN_STRINGS = 5000                # printable 兜底扫描最多保留的字符串数
+MAX_NOTES = 200                        # 返回给调用方的提示条数上限
 MAX_SCAN_STRING_LEN = 400              # 单条扫描字符串截断长度
 MAX_ANALYZE_CHARS = 1_000_000          # 单个字段参与特征匹配的最大字符数
 
@@ -292,8 +299,18 @@ def _decode_utf16_auto(raw):
     return best
 
 
-def _zlib_decompress(data, notes, what, limit=MAX_DECOMPRESSED):
-    """限长 zlib 解压；失败抛 ValueError，由调用方记录 note。"""
+def _zlib_decompress(data, notes, what, limit=MAX_DECOMPRESSED, budget=None):
+    """限长 zlib 解压；失败抛 ValueError，由调用方记录 note。
+
+    `budget` 是整张图共用的解压额度（一个 dict，形如 {"left": 字节数}）。
+    只限"单块"是挡不住攻击的：一个 64 MB 的 PNG 能塞一万多个 4 MB 解压量的
+    zTXt 块，单块都合法，加起来是几十 GB。
+    """
+    if budget is not None:
+        limit = min(limit, max(0, int(budget.get("left", 0))))
+        if limit <= 0:
+            notes.append("%s 跳过：本图解压总量已达上限" % what)
+            return b""
     decomp = zlib.decompressobj()
     try:
         out = decomp.decompress(data, limit + 1)
@@ -304,6 +321,8 @@ def _zlib_decompress(data, notes, what, limit=MAX_DECOMPRESSED):
         out = out[:limit]
     elif not decomp.eof:
         notes.append("%s 的 zlib 数据不完整（可能被截断）" % what)
+    if budget is not None:
+        budget["left"] = max(0, int(budget.get("left", 0)) - len(out))
     return out
 
 
@@ -319,7 +338,9 @@ def _decode_user_comment(raw, endian):
         head = raw[:8]
         body = raw[8:]
         if head[:5] == b"ASCII":
-            text = _decode_text_bytes(body, ("ascii", "latin-1"))
+            # 前缀写着 ASCII，实际塞 UTF-8 的写入方不少（部分 A1111 版本、手工 Pillow EXIF）。
+            # 不先试 UTF-8 的话 latin-1 一定"成功"，日文提示词直接变乱码。
+            text = _decode_text_bytes(body, ("utf-8", "ascii", "latin-1"))
             return text or body.decode("latin-1", "replace")
         if head[:7] == b"UNICODE":
             return _decode_utf16_auto(body)
@@ -370,13 +391,23 @@ def _parse_exif(tiff, notes):
     if ifd0 == 0:
         return fields
 
-    queue = [(ifd0, 0)]
+    queue = collections.deque([(ifd0, 0)])
     visited = set()
+    # 累计读取字节 + 访问过的 IFD 总数：
+    # 只限"单个值"和"单个 IFD 条目数"是挡不住的 —— 1000 个条目可以全部指向
+    # 同一块 8MB 数据，复制 1000 次就是 8GB；指针还能一层层扇出。
+    budget_left = MAX_TOTAL_EXIF_VALUE
+    seen_values = set()
+    ifd_budget = MAX_EXIF_IFDS
     while queue:
-        offset, depth = queue.pop(0)
+        offset, depth = queue.popleft()
         if depth > 3 or offset in visited:
             continue
         visited.add(offset)
+        ifd_budget -= 1
+        if ifd_budget < 0:
+            notes.append("EXIF IFD 数量超过 %d，停止解析" % MAX_EXIF_IFDS)
+            break
         if offset < 8 or offset + 2 > len(tiff):
             notes.append("EXIF IFD 偏移 %d 越界，跳过" % offset)
             continue
@@ -407,24 +438,37 @@ def _parse_exif(tiff, notes):
                 if value_offset + total > len(tiff):
                     notes.append("EXIF 标签 %d 值偏移越界，跳过" % tag)
                     continue
+                # 同一段数据被多个 tag 指过来时只解码一次：
+                # 否则 1000 个条目指向同一块 8MB 值 = 8GB 内存
+                value_key = (tag, value_offset, total)
+                if value_key in seen_values:
+                    continue
+                seen_values.add(value_key)
                 raw = tiff[value_offset : value_offset + total]
 
             if tag == _EXIF_IFD_POINTER:
                 if typ == 4 and cnt >= 1 and len(raw) >= 4:
-                    queue.append((struct.unpack_from(endian + "I", raw, 0)[0], depth + 1))
+                    child = struct.unpack_from(endian + "I", raw, 0)[0]
+                    if child not in visited:
+                        queue.append((child, depth + 1))
                 continue
             if tag == _GPS_IFD_POINTER:
                 continue
             name = _EXIF_TAGS.get(tag)
             if not name:
                 continue
+            if total > budget_left:
+                notes.append("EXIF 累计读取超过 %d 字节，停止解析" % MAX_TOTAL_EXIF_VALUE)
+                queue.clear()
+                break
+            budget_left -= total
             try:
                 text = _decode_exif_value(tag, typ, raw, endian)
             except Exception as exc:  # pragma: no cover - 防御性
                 notes.append("EXIF %s 解码失败: %r" % (name, exc))
                 continue
             if text:
-                fields.append((name, text))
+                fields.append((name, text[:MAX_FIELD_CHARS]))
 
     if not fields:
         notes.append("EXIF 已解析，但未发现目标文本标签")
@@ -440,7 +484,8 @@ def _png_keyword(payload):
     if index <= 0:
         raise ValueError("缺少 keyword 分隔符")
     keyword = payload[:index].decode("latin-1", "replace").strip()
-    return keyword or "?", index + 1
+    # PNG 规范要求 keyword ≤ 79 字节；不截的话 4 MB 的 keyword 会原样变成字段 key
+    return (keyword or "?")[:79], index + 1
 
 
 def _png_text(payload):
@@ -448,21 +493,21 @@ def _png_text(payload):
     return keyword, payload[start:].decode("latin-1", "replace")
 
 
-def _png_ztxt(payload, notes):
+def _png_ztxt(payload, notes, budget=None):
     keyword, start = _png_keyword(payload)
     if start >= len(payload):
         raise ValueError("zTXt 数据为空")
     method = payload[start]
     if method != 0:
         raise ValueError("不支持的 zTXt 压缩方法 %d" % method)
-    raw = _zlib_decompress(payload[start + 1 :], notes, "PNG zTXt(%s)" % keyword)
+    raw = _zlib_decompress(payload[start + 1 :], notes, "PNG zTXt(%s)" % keyword, budget=budget)
     text = _decode_text_bytes(raw, ("utf-8", "latin-1"))
     if not text:
         text = raw.decode("latin-1", "replace")
     return keyword, text
 
 
-def _png_itxt(payload, notes):
+def _png_itxt(payload, notes, budget=None):
     keyword, start = _png_keyword(payload)
     if start + 2 > len(payload):
         raise ValueError("iTXt 头不完整")
@@ -481,17 +526,20 @@ def _png_itxt(payload, notes):
     if comp_flag == 1:
         if comp_method != 0:
             raise ValueError("不支持的 iTXt 压缩方法 %d" % comp_method)
-        raw = _zlib_decompress(raw, notes, "PNG iTXt(%s)" % keyword)
+        raw = _zlib_decompress(raw, notes, "PNG iTXt(%s)" % keyword, budget=budget)
     elif comp_flag != 0:
         raise ValueError("非法的 iTXt 压缩标志 %d" % comp_flag)
     return keyword, raw.decode("utf-8", "replace")
 
 
-def _parse_png(data, notes):
+def _parse_png(data, notes, budget=None):
     """逐 chunk 解析 PNG，返回 [(字段key, 标签名, 文本), ...]。"""
     if not data.startswith(PNG_SIG):
         raise ValueError("PNG 签名不匹配")
 
+    # 整张图共用的解压额度：单块限长挡不住"一万个 4 MB 块"的构造
+    if budget is None:
+        budget = {"left": MAX_TOTAL_DECOMPRESSED}
     fields = []
     pos = len(PNG_SIG)
     chunks = 0
@@ -538,21 +586,28 @@ def _parse_png(data, notes):
         try:
             if ctype == b"tEXt":
                 keyword, text = _png_text(payload)
-                fields.append(("png:text:%s" % keyword, keyword, text))
+                if text:
+                    fields.append(("png:text:%s" % keyword, keyword, text[:MAX_FIELD_CHARS]))
             elif ctype == b"zTXt":
-                keyword, text = _png_ztxt(payload, notes)
-                fields.append(("png:ztxt:%s" % keyword, keyword, text))
+                keyword, text = _png_ztxt(payload, notes, budget=budget)
+                if text:
+                    fields.append(("png:ztxt:%s" % keyword, keyword, text[:MAX_FIELD_CHARS]))
             elif ctype == b"iTXt":
-                keyword, text = _png_itxt(payload, notes)
-                fields.append(("png:itxt:%s" % keyword, keyword, text))
+                keyword, text = _png_itxt(payload, notes, budget=budget)
+                if text:
+                    fields.append(("png:itxt:%s" % keyword, keyword, text[:MAX_FIELD_CHARS]))
             elif ctype == b"eXIf":
                 tiff = payload
                 if tiff.startswith(b"Exif\x00\x00"):
                     tiff = tiff[6:]
                 for tag_name, text in _parse_exif(tiff, notes):
-                    fields.append(("png:exif:%s" % tag_name, tag_name, text))
+                    fields.append(("png:exif:%s" % tag_name, tag_name, text[:MAX_FIELD_CHARS]))
         except Exception as exc:
             notes.append("PNG %s 解析失败: %s" % (name, exc))
+        # 字段数够了下游也用不上，继续解析只会白烧 CPU/内存
+        if len(fields) >= MAX_FIELDS:
+            notes.append("PNG 字段数已达 %d，停止解析后续 chunk" % MAX_FIELDS)
+            break
 
     if not found_iend:
         notes.append("PNG 未找到 IEND（文件可能被截断）")
@@ -599,8 +654,15 @@ def _parse_jpeg(data, notes):
     fields = []
     pos = 2
     segments = 0
+    iterations = 0
     reached_eoi = False
     while pos < len(data):
+        # standalone marker（0xFF00、0xFF01、0xFFD0-D7…）走 continue 不计 segments，
+        # 所以必须单独数迭代次数，否则 "FF 00" 重复几百万次就是纯空转
+        iterations += 1
+        if iterations > MAX_CHUNKS:
+            notes.append("JPEG marker 数量异常，停止解析")
+            break
         if data[pos] != 0xFF:
             next_marker = data.find(b"\xff", pos)
             if next_marker < 0:
@@ -752,9 +814,15 @@ def _parse_gif(data, notes):
 
     fields = []
     comments = []
+    blocks = 0
     packed = data[10]  # 逻辑屏幕描述符里的全局调色板标志 / 大小
     pos = 13 + (3 * (2 ** ((packed & 0x07) + 1)) if packed & 0x80 else 0)
     while pos < len(data):
+        # 空扩展块 "21 FE 00" 只要 3 字节就能转一圈，必须数迭代次数
+        blocks += 1
+        if blocks > MAX_CHUNKS:
+            notes.append("GIF 块数量异常，停止解析")
+            break
         block = data[pos]
         pos += 1
         if block == 0x3B:  # trailer
@@ -995,11 +1063,15 @@ def _lsb_read_bytes(buffer, width, height, channels, row_major, packing, bit_sta
 
 
 def _lsb_open(data, fmt, notes):
-    """用 Pillow 解码 PNG/WebP 并返回 (width, height, RGBA bytes)；失败/超限返回 None。"""
+    """用 Pillow 解码 PNG/WebP 并返回 (width, height, RGBA bytes)；失败/超限返回 None。
+
+    顺序很重要：`open()` 是惰性的，只读文件头就能拿到 size；`load()` 才是整张解码。
+    先 load 再检查尺寸，等于对着一张声明 10000×10000 的 300 KB 图片先吃掉 380 MB
+    内存再"跳过"—— 守卫就白写了。
+    """
     image = None
     try:
         image = _PILImage.open(io.BytesIO(data))
-        image.load()
         width, height = image.size
     except Exception as exc:
         _lsb_note(notes, "LSB 深扫无法用 Pillow 解码 %s: %s" % (fmt.upper(), exc))
@@ -1022,6 +1094,7 @@ def _lsb_open(data, fmt, notes):
                 % (pixels, MAX_LSB_PIXELS),
             )
             return None
+        image.load()
         rgba = image if image.mode == "RGBA" else image.convert("RGBA")
         buffer = rgba.tobytes()
         del rgba
@@ -1632,6 +1705,11 @@ def _build_result(path, fmt, raw_fields, notes, scan_strings, extra_markers=None
 
     if evidence_candidates:
         evidence = max(evidence_candidates, key=lambda item: (item[0], item[1]))[2]
+    elif strong_evidence:
+        # 真正带生成标记的那段文本，即便 label 不在残留 key 表里（压缩 iTXt 的
+        # XML:com.adobe.xmp、LSB 的 steps/seed…）也必须能当证据，否则会出现
+        # has_metadata=True 但 evidence 为空的怪结果
+        evidence = strong_evidence
     else:
         evidence = scan_evidence
     evidence = _clean_text(evidence, MAX_EVIDENCE_CHARS)
@@ -1732,6 +1810,13 @@ def _inspect(path):
         else:
             raw_fields.extend(deep_fields)
             extra_markers.extend(deep_markers)
+
+    # note 条数封顶：10 万个坏 chunk 能产出 10 万条 note（3 MB 文本），
+    # 而调用方只会看前几条
+    if len(notes) > MAX_NOTES:
+        dropped = len(notes) - MAX_NOTES
+        notes = notes[:MAX_NOTES]
+        notes.append("另有 %d 条提示未显示" % dropped)
 
     return _build_result(
         absolute, fmt, raw_fields, notes, scan_strings, extra_markers
