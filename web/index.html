@@ -82,6 +82,7 @@
         <button class="tab" id="tabSimilar" role="tab" aria-selected="false" aria-controls="panelSimilar" type="button">按作品找相似</button>
         <button class="tab" id="tabRelated" role="tab" aria-selected="false" aria-controls="panelSimilar" type="button">相关推荐</button>
         <button class="tab" id="tabAuthor" role="tab" aria-selected="false" aria-controls="panelAuthor" type="button">按作者</button>
+        <button class="tab" id="tabBrowse" role="tab" aria-selected="false" aria-controls="panelBrowse" type="button">逛逛</button>
       </div>
 
       <div class="tab-panel" id="panelTag" role="tabpanel" aria-labelledby="tabTag">
@@ -163,6 +164,32 @@
           </div>
           <p class="field-note">拉取该作者的最新作品；「下一批」沿翻页继续，不会重复。
             只会拿到公开作品，私密和仅关注可见的作品不会出现。</p>
+        </div>
+      </div>
+
+      <div class="tab-panel" id="panelBrowse" role="tabpanel" aria-labelledby="tabBrowse" hidden>
+        <div class="field">
+          <label for="browseSource">看什么</label>
+          <div class="input-row">
+            <select id="browseSource">
+              <option value="ranking" selected>排行榜</option>
+              <option value="new">全站新作</option>
+              <option value="follow">关注的人</option>
+            </select>
+            <select id="browseRankingMode">
+              <option value="day" selected>日榜</option>
+              <option value="week">周榜</option>
+              <option value="month">月榜</option>
+              <option value="rookie">新人</option>
+              <option value="original">原创</option>
+            </select>
+          </div>
+          <div class="chips" id="browseTrending" aria-label="热门标签" aria-live="polite"></div>
+          <p class="field-note" id="browseNote">
+            排行榜不需要输入；点标签可以直接按该标签搜索。
+            <strong>双击作品缩略图看大图</strong>（只走代理显示，不会下载），
+            关注新作需要你的账号本身有关注的人。
+          </p>
         </div>
       </div>
     </section>
@@ -695,6 +722,31 @@
 </dialog>
 
 <div class="card-menu" id="cardMenu" role="menu" hidden></div>
+
+<div class="library-viewer" id="browseViewer" hidden>
+  <div class="library-viewer-head">
+    <div>
+      <h3 id="bvTitle">作品</h3>
+      <p class="hint" id="bvMeta"></p>
+    </div>
+    <button class="icon-btn" id="bvClose" type="button" aria-label="关闭查看器">×</button>
+  </div>
+  <div class="browse-viewer-body">
+    <div class="library-viewer-stage">
+      <button class="library-viewer-arrow" id="bvPrev" type="button" aria-label="上一页">上一页</button>
+      <img id="bvImg" src="/favicon.svg" alt="">
+      <button class="library-viewer-arrow" id="bvNext" type="button" aria-label="下一页">下一页</button>
+    </div>
+    <div class="library-viewer-pages" id="bvThumbs"></div>
+    <div class="browse-viewer-foot">
+      <div class="browse-viewer-tags" id="bvTags"></div>
+      <div class="browse-viewer-actions">
+        <button class="btn btn-outline btn-sm" id="bvAuthor" type="button">看该作者</button>
+        <button class="btn btn-outline btn-sm" id="bvSelect" type="button">选中这个作品</button>
+      </div>
+    </div>
+  </div>
+</div>
 
 <script src="/app.js" defer></script>
 </body>

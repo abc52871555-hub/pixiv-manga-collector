@@ -115,6 +115,9 @@ MAX_PREVIEW_CALLS = 40
 # 单次请求体上限：本地接口最大的请求是批量 ID，8 MB 已经非常宽裕
 MAX_REQUEST_BODY = 8 * 1024 * 1024
 
+# "逛逛"的排行榜模式（和 Pixiv App 一致）
+RANKING_MODES = ("day", "week", "month", "rookie", "original")
+
 # 通用标签黑名单（相似模式抽取种子标签时过滤）
 GENERIC_TAGS = {
     "イラスト", "オリジナル", "漫画", "插画", "原创", "原创插画",
@@ -818,6 +821,40 @@ class PixivClient:
         return self.api_get(
             "/v1/user/illusts",
             params={"user_id": int(user_id), "type": "illust", "filter": "for_android"},
+            budget=budget,
+        )
+
+    # -- 逛 P 站用的只读发现流（对应 pixez-flutter / Pixiv-Shaft 的首页） ------
+
+    def illust_ranking(self, mode="day", offset=0, budget=None):
+        """排行榜。mode: day / week / month / rookie / original。"""
+        mode = mode if mode in RANKING_MODES else "day"
+        return self.api_get(
+            "/v1/illust/ranking",
+            params={"mode": mode, "filter": "for_android", "offset": int(offset or 0)},
+            budget=budget,
+        )
+
+    def illust_new(self, max_illust_id=None, budget=None):
+        """全站新作，用 max_illust_id 往更早翻。"""
+        params = {"content_type": "illust", "filter": "for_android"}
+        if max_illust_id:
+            params["max_illust_id"] = int(max_illust_id)
+        return self.api_get("/v1/illust/new", params=params, budget=budget)
+
+    def illust_follow(self, offset=0, budget=None):
+        """关注的人的新作（需要登录账号本身关注过人才有内容）。"""
+        return self.api_get(
+            "/v2/illust/follow",
+            params={"restrict": "public", "offset": int(offset or 0)},
+            budget=budget,
+        )
+
+    def trending_tags(self, budget=None):
+        """热门标签，用来当"逛逛"的入口。"""
+        return self.api_get(
+            "/v1/trending-tags/illust",
+            params={"filter": "for_android"},
             budget=budget,
         )
 
@@ -1667,6 +1704,201 @@ def preview_by_user(client, payload, budget, warnings):
 
 
 # ---------------------------------------------------------------------------
+# 预览：逛逛（排行 / 新作 / 关注）
+# ---------------------------------------------------------------------------
+
+# 与 carry 令牌区分：这个是"下一页从哪开始"的状态，直接编码在 cursor 里，无状态
+BROWSE_STATE_PREFIX = "state:"
+
+
+def _browse_state_encode(state):
+    raw = json.dumps(state, separators=(",", ":")).encode("utf-8")
+    return BROWSE_STATE_PREFIX + base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def _browse_state_decode(cursor):
+    if not str(cursor).startswith(BROWSE_STATE_PREFIX):
+        return None
+    payload = str(cursor)[len(BROWSE_STATE_PREFIX):]
+    payload += "=" * (-len(payload) % 4)
+    try:
+        data = json.loads(base64.urlsafe_b64decode(payload.encode("ascii")).decode("utf-8"))
+    except Exception:  # noqa: BLE001 - 非法 cursor 当作从头开始
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def preview_by_browse(client, payload, budget, warnings):
+    """像逛 P 站一样浏览：排行榜 / 新作 / 关注新作（对应客户端项目的首页）。
+
+    只读接口，不动账号数据；翻页状态编码进 cursor，余量仍走 carry 机制。
+    """
+    source = str(payload.get("source") or "ranking").lower()
+    if source not in ("ranking", "new", "follow"):
+        source = "ranking"
+    ranking_mode = str(payload.get("ranking_mode") or "day").lower()
+    if ranking_mode not in RANKING_MODES:
+        ranking_mode = "day"
+    r18 = _bool(payload.get("r18"), False)
+    work_type = str(payload.get("work_type") or "all").lower()
+    limit = _clamp_int(payload.get("limit"), 1, 100, 20)
+    min_bookmarks = max(0, _int(payload.get("min_bookmarks"), 0))
+    pages = _clamp_int(payload.get("pages"), 1, 10, 2)
+    skip_existing = _bool(payload.get("skip_existing"), False)
+    cursor = str(payload.get("cursor") or "").strip()
+
+    carry = None
+    state = {}
+    if cursor.startswith(_PREVIEW_CARRY_PREFIX):
+        carry = _carry_take(cursor[len(_PREVIEW_CARRY_PREFIX):])
+        if carry is None:
+            warnings.append("上一批剩余候选已过期，已从头重新开始")
+    elif cursor:
+        decoded = _browse_state_decode(cursor)
+        if decoded is None:
+            warnings.append("浏览位置已失效，已从头重新开始")
+        else:
+            state = decoded
+
+    raw_illusts = []
+    if carry is not None:
+        raw_illusts = list(carry.get("raw") or [])
+        state = carry.get("state") or {}
+    else:
+        seen = set()
+        for page_index in range(pages):
+            if budget.left() <= 0:
+                warnings.append("预览 API 调用次数达到上限，已停止继续翻页")
+                break
+            try:
+                if source == "ranking":
+                    data = client.illust_ranking(
+                        ranking_mode, state.get("offset", 0), budget=budget
+                    )
+                    state["offset"] = int(state.get("offset", 0)) + 30
+                elif source == "new":
+                    data = client.illust_new(state.get("max_id") or None, budget=budget)
+                else:
+                    data = client.illust_follow(state.get("offset", 0), budget=budget)
+                    state["offset"] = int(state.get("offset", 0)) + 30
+            except PixivError as exc:
+                if page_index == 0:
+                    raise
+                warnings.append(f"第 {page_index + 1} 页获取失败：{exc}")
+                break
+            illusts = get(data, "illusts", default=[]) or []
+            fresh = 0
+            for illust in illusts:
+                work_id = _int(get(illust, "id", default=0))
+                if work_id <= 0 or work_id in seen:
+                    continue
+                seen.add(work_id)
+                raw_illusts.append(illust)
+                fresh += 1
+            if source == "new" and illusts:
+                last_id = _int(get(illusts[-1], "id", default=0))
+                if last_id > 0:
+                    state["max_id"] = last_id
+            if not illusts or fresh == 0:
+                # 榜单/关注/新作都翻到头了
+                state = {}
+                break
+
+    downloaded_ids = scan_downloaded_ids()
+    items = []
+    for illust in raw_illusts:
+        if not passes_filters(illust, r18, work_type, min_bookmarks):
+            continue
+        item = build_item(illust, [], 1.0, downloaded_ids)
+        if skip_existing and item["already_downloaded"]:
+            continue
+        items.append(item)
+
+    if carry is not None:
+        items = list(carry.get("items") or []) + items
+    surplus = items[limit:]
+    items = items[:limit]
+    if surplus:
+        token = _carry_put({"items": surplus, "raw": [], "state": state})
+        cursor_out = _PREVIEW_CARRY_PREFIX + token
+    elif state:
+        cursor_out = _browse_state_encode(state)
+    else:
+        cursor_out = ""
+
+    return {
+        "mode": "browse",
+        "source": source,
+        "ranking_mode": ranking_mode if source == "ranking" else "",
+        "items": items,
+        "seed": {"tags": [], "ids": [], "warnings": []},
+        "candidates": len(raw_illusts),
+        "next_cursor": cursor_out,
+        "exhausted": not bool(cursor_out),
+    }
+
+
+# 热门标签缓存：逛的时候会反复点，没必要每次都打接口
+_TRENDING_CACHE = {"at": 0.0, "items": []}
+_TRENDING_TTL = 600.0
+_TRENDING_LOCK = threading.RLock()
+
+
+def api_trending_tags(force=False):
+    now = time.time()
+    with _TRENDING_LOCK:
+        if not force and _TRENDING_CACHE["items"] and now - _TRENDING_CACHE["at"] < _TRENDING_TTL:
+            return {"ok": True, "tags": list(_TRENDING_CACHE["items"]), "cached": True}
+    if not STATE.client.refresh_token and STATE.key_data.get("refresh_token"):
+        STATE.client.refresh_token = STATE.key_data["refresh_token"]
+    data = STATE.client.trending_tags(budget=ApiBudget(2))
+    tags = []
+    for entry in get(data, "trend_tags", default=[]) or []:
+        if not isinstance(entry, dict):
+            continue
+        name = str(get(entry, "tag", "name", default="") or "").strip()
+        if not name:
+            continue
+        illust = get(entry, "illust", default={}) or {}
+        tags.append({
+            "tag": name,
+            "translated": str(get(entry, "translated_name", "translatedName", default="") or ""),
+            "thumb": illust_thumb_url(illust) if isinstance(illust, dict) and illust else "",
+        })
+    with _TRENDING_LOCK:
+        _TRENDING_CACHE["at"] = now
+        _TRENDING_CACHE["items"] = tags
+    return {"ok": True, "tags": tags, "cached": False}
+
+
+def api_illust_peek(illust_id):
+    """作品详情：给"逛"的时候看大图用，不下载任何东西。"""
+    work_id = _int(illust_id, 0)
+    if work_id <= 0:
+        raise PixivError("作品 ID 无效", 400)
+    if not STATE.client.refresh_token and STATE.key_data.get("refresh_token"):
+        STATE.client.refresh_token = STATE.key_data["refresh_token"]
+    detail = STATE.client.illust_detail(work_id, budget=ApiBudget(2))
+    pages = []
+    for index, page in enumerate(build_pages(detail)[:40]):
+        url = str(page.get("original") or page.get("fallback") or "")
+        if not url:
+            continue
+        pages.append({
+            "page": index,
+            "url": url,
+            "thumb": "/api/thumb?u=" + urllib.parse.quote(url, safe=""),
+        })
+    return {
+        "ok": True,
+        "item": build_item(detail, [], 1.0, scan_downloaded_ids()),
+        "pages": pages,
+        "tags": illust_tags(detail),
+        "author": illust_author(detail),
+    }
+
+
+# ---------------------------------------------------------------------------
 # 预览：相似模式
 # ---------------------------------------------------------------------------
 
@@ -2032,7 +2264,7 @@ def do_preview(payload):
     """预览入口：分发 tag / similar / user 三种模式。"""
     started = time.time()
     mode = str(payload.get("mode") or "tag").lower()
-    if mode not in ("tag", "similar", "user"):
+    if mode not in ("tag", "similar", "user", "browse"):
         raise PixivError(f"不支持的 mode：{mode}", 400)
 
     # 若从未连接过但存在密钥文件，则使用内存中的 refresh_token 惰性登录
@@ -2047,6 +2279,8 @@ def do_preview(payload):
         result = preview_by_tag(STATE.client, payload, budget, warnings)
     elif mode == "user":
         result = preview_by_user(STATE.client, payload, budget, warnings)
+    elif mode == "browse":
+        result = preview_by_browse(STATE.client, payload, budget, warnings)
     else:
         result = preview_by_similar(STATE.client, payload, budget, warnings)
 
@@ -5361,6 +5595,14 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/output":
             self._send_json(api_output_stats())
+            return
+        if path == "/api/trending-tags":
+            force = _bool((query.get("refresh") or ["0"])[0], False)
+            self._send_json(api_trending_tags(force=force))
+            return
+        match_illust = re.fullmatch(r"/api/illust/(\d+)", path)
+        if match_illust:
+            self._send_json(api_illust_peek(match_illust.group(1)))
             return
         if path == "/api/library":
             self._send_json(api_library(query))

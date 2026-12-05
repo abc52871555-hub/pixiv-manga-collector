@@ -10,6 +10,8 @@ GPL 项目的实现只用来对照行为，具体写法都是按本项目的结�
 |---|---|---|---|
 | [gallery-dl](https://github.com/mikf/gallery-dl) | GPL-2.0 | 下载归档账本（同一作品不重复下）、`--limit-rate` 全局限速、ugoira 打包动图的处理方式 | `library_index.py` 用 SQLite 账本；`RateLimiter` 自写令牌桶；ugoira 下 zip 再用 Pillow 合成 gif |
 | [PixivUtil2](https://github.com/Nandaka/PixivUtil2) | BSD-2 | 按作者批量下载、ugoira 转 gif、把元数据写进数据库的思路 | `preview_by_user()` + `PixivClient.user_illusts()`；`_convert_ugoira()`；`library_index` 的 works/dupes 表 |
+| [pixez-flutter](https://github.com/LeoChen98/pixez-flutter) | GPL-3.0 | 「逛逛」的信息架构：榜单/新作/关注 + 热门标签入口 | `preview_by_browse()` + 前端「逛逛」标签页，只读接口 |
+| [Pixiv-Shaft](https://github.com/CeuiLiSA/Pixiv-Shaft) | GPL-2.0 | 大图查看器的交互（翻页、缩略图条、标签可点） | `openBrowseViewer()`，走 `/api/thumb` 代理显示原图 |
 | [pixivpy](https://github.com/upbit/pixivpy) | Unlicense | App API 端点、`next_url` 翻页、`ugoira_metadata` 的字段结构 | `api_get()` 直接 GET `next_url`；`build_pages()` 读 `ugoira_meta` |
 | [pixiv-ai-metadata-scanner](https://github.com/deepestevan/pixiv-ai-metadata-scanner) | MIT | `Range: bytes=0-N` 只取文件头判断元数据，不必下整图 | 已借鉴思路，**尚未接入**（见下方"还没做的"） |
 | [Pixiv-Metatan](https://github.com/marc2825/Pixiv-Metatan) | MIT | NovelAI `stealth_pngcomp`/`stealth_pnginfo` 的 LSB 解码方式、可信度分级 | `metadata_inspect.py` 的 LSB 深扫；作品的 `exposure.level` |
@@ -45,6 +47,8 @@ GPL 项目的实现只用来对照行为，具体写法都是按本项目的结�
   本项目只读不写。
 - **按作者的扫描**：界面已经能按作者拉作品并下载，但「AI 元数据扫描」
   的持续扫描还不支持按作者作为方向（只支持标签 / 相似 / 相关推荐）。
+- **收藏 / 关注**：客户端项目支持给作品点赞收藏、关注作者；这里只做只读浏览，
+  没有写账号数据的接口。
 
 ## 许可证兼容性说明
 

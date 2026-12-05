@@ -20,6 +20,10 @@
   - 按作者：粘贴作者 ID 或主页链接，拉该作者的作品，「下一批」沿翻页继续；
     同一功能也有接口 `POST /api/preview` 传 `{"mode": "user", "user_id": 123}`。
     截图见 `docs/author-tab.png`。
+  - **逛逛**：像逛 Pixiv 一样浏览——日/周/月/新人/原创榜单、全站新作、
+    关注的人的新作，加上热门标签一键转搜索；双击缩略图看大图
+    （走本地代理显示原图，不落盘），大图里标签可点、作者可点、支持键盘翻页。
+    截图见 `docs/browse-tab.png`、`docs/browse-viewer.png`。
 - **AI 元数据扫描**
   - 按当前方向持续收集 AI 作品，每批 5/10/20/30/50 个，下载后检查原图。
   - 识别 PNG 文本块、JPEG EXIF/XMP、ComfyUI workflow、NovelAI Comment JSON。

@@ -348,3 +348,63 @@
   letter-spacing: 0;
 }
 
+/* ── 逛逛：看大图浮层 ─────────────────────────────── */
+
+.browse-viewer-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  flex: 1;
+}
+
+.browse-viewer-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding-top: 4px;
+}
+
+.browse-viewer-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-width: 70%;
+}
+
+.browse-viewer-tags button {
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--lib-viewer-line);
+  background: transparent;
+  color: var(--paper);
+  cursor: pointer;
+  opacity: 0.85;
+}
+
+.browse-viewer-tags button:hover {
+  opacity: 1;
+  border-color: var(--accent);
+}
+
+.browse-viewer-actions {
+  display: flex;
+  gap: 8px;
+  flex: none;
+}
+
+.browse-viewer-foot .btn {
+  border-color: var(--lib-viewer-line);
+  color: var(--paper);
+}
+
+#bvThumbs button {
+  flex: none;
+}
+
+

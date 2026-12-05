@@ -1,0 +1,191 @@
+"""逛逛：排行榜 / 新作 / 关注 的翻页与作品详情（参考 pixez / Pixiv-Shaft 的首页）。
+
+    python -m unittest discover -s tests -v
+"""
+
+import os
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import library_index  # noqa: E402
+import server  # noqa: E402
+
+
+class FakeBudget:
+    def __init__(self, limit=100):
+        self.remaining = limit
+
+    def left(self):
+        return self.remaining
+
+    def take(self):
+        self.remaining -= 1
+
+
+def make_illusts(start, count):
+    return [{
+        "id": start + offset,
+        "title": f"作品 {start + offset}",
+        "type": "illust",
+        "page_count": 1,
+        "x_restrict": 0,
+        "total_bookmarks": 10,
+        "create_date": "2026-01-01T00:00:00+09:00",
+        "tags": ["タグ"],
+        "user": {"id": 7, "name": "作者", "account": "author"},
+        "image_urls": {"large": "https://example.invalid/a.jpg"},
+    } for offset in range(count)]
+
+
+class FakeBrowseClient:
+    refresh_token = "fake-token"
+
+    def __init__(self, total_pages=3, per_page=30):
+        self.total_pages = total_pages
+        self.per_page = per_page
+        self.calls = []
+
+    def illust_ranking(self, mode="day", offset=0, budget=None):
+        self.calls.append(("ranking", mode, offset))
+        page = offset // self.per_page + 1
+        if page > self.total_pages:
+            return {"illusts": []}
+        return {"illusts": make_illusts(800000 + offset, self.per_page)}
+
+    def illust_new(self, max_illust_id=None, budget=None):
+        self.calls.append(("new", max_illust_id))
+        if max_illust_id is None or max_illust_id > 900100:
+            return {"illusts": make_illusts(900100, self.per_page)}
+        return {"illusts": []}
+
+    def illust_follow(self, offset=0, budget=None):
+        self.calls.append(("follow", offset))
+        if offset >= self.per_page:
+            return {"illusts": []}
+        return {"illusts": make_illusts(950000, self.per_page)}
+
+    def trending_tags(self, budget=None):
+        return {"trend_tags": [
+            {"tag": "原神", "translated_name": "Genshin", "illust": {"id": 1, "image_urls": {"square_medium": "https://x/s.jpg"}}},
+            {"tag": "女の子"},
+        ]}
+
+    def illust_detail(self, illust_id, budget=None):
+        return {
+            "id": illust_id,
+            "title": "详情",
+            "type": "illust",
+            "page_count": 2,
+            "x_restrict": 0,
+            "total_bookmarks": 42,
+            "tags": [{"name": "タグ"}],
+            "user": {"id": 7, "name": "作者", "account": "author"},
+            "meta_pages": [
+                {"image_urls": {"original": "https://i.pximg.net/p0.jpg"}},
+                {"image_urls": {"original": "https://i.pximg.net/p1.jpg"}},
+            ],
+        }
+
+
+class BrowseTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self._old_output = server.STATE.output_dir
+        self._old_client = server.STATE.client
+        server.STATE.output_dir = self._tmp.name
+        library_index.close_index()
+        library_index.index(self._tmp.name, db_path=os.path.join(self._tmp.name, "t.db"))
+        self.client = FakeBrowseClient()
+        server.STATE.client = self.client
+        server._TRENDING_CACHE["at"] = 0
+        server._TRENDING_CACHE["items"] = []
+
+    def tearDown(self):
+        server.STATE.client = self._old_client
+        server.STATE.output_dir = self._old_output
+        library_index.close_index()
+        server._TRENDING_CACHE["at"] = 0
+        server._TRENDING_CACHE["items"] = []
+        self._tmp.cleanup()
+
+    def _call(self, **overrides):
+        payload = {"source": "ranking", "limit": 20, "pages": 2, "work_type": "all"}
+        payload.update(overrides)
+        warnings = []
+        return server.preview_by_browse(self.client, payload, FakeBudget(), warnings), warnings
+
+    def test_ranking_first_batch_is_limited(self):
+        data, _warnings = self._call()
+        self.assertEqual(data["mode"], "browse")
+        self.assertEqual(data["source"], "ranking")
+        self.assertEqual(len(data["items"]), 20)
+        self.assertFalse(data["exhausted"])
+
+    def test_ranking_drains_every_page(self):
+        seen = []
+        cursor = ""
+        for _ in range(20):
+            data, _warnings = self._call(cursor=cursor)
+            seen.extend(item["id"] for item in data["items"])
+            if data["exhausted"]:
+                break
+            cursor = data["next_cursor"]
+        self.assertEqual(len(seen), len(set(seen)), "批次之间出现重复作品")
+        self.assertEqual(len(seen), 90, f"榜单作品丢失：只拿到 {len(seen)} 个")
+
+    def test_ranking_mode_is_passed_through(self):
+        self._call(ranking_mode="week")
+        self.assertTrue(any(call[1] == "week" for call in self.client.calls if call[0] == "ranking"))
+
+    def test_new_uses_max_illust_id(self):
+        data, _warnings = self._call(source="new", pages=1)
+        self.assertEqual(data["source"], "new")
+        self.assertTrue(self.client.calls[0][0] == "new")
+        self.assertEqual(len(data["items"]), 20)
+
+    def test_follow_stops_when_page_empty(self):
+        seen = []
+        cursor = ""
+        for _ in range(10):
+            data, _warnings = self._call(source="follow", cursor=cursor)
+            seen.extend(item["id"] for item in data["items"])
+            if data["exhausted"]:
+                break
+            cursor = data["next_cursor"]
+        self.assertEqual(len(seen), 30)
+        self.assertTrue(data["exhausted"])
+
+    def test_filters_apply(self):
+        data, _warnings = self._call(min_bookmarks=99999)
+        self.assertEqual(data["items"], [])
+
+    def test_bad_cursor_restarts(self):
+        data, warnings = self._call(cursor="state:not-base64!!")
+        self.assertEqual(len(data["items"]), 20)
+        self.assertTrue(any("失效" in text for text in warnings))
+
+    def test_trending_tags_are_normalized(self):
+        result = server.api_trending_tags(force=True)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["tags"][0]["tag"], "原神")
+        self.assertEqual(result["tags"][0]["translated"], "Genshin")
+        self.assertTrue(result["tags"][0]["thumb"])
+
+    def test_peek_returns_pages_through_proxy(self):
+        result = server.api_illust_peek(123456)
+        self.assertTrue(result["ok"])
+        self.assertEqual(len(result["pages"]), 2)
+        self.assertTrue(result["pages"][0]["thumb"].startswith("/api/thumb?u="))
+        self.assertEqual(result["item"]["id"], 123456)
+        self.assertEqual(result["author"]["name"], "作者")
+
+    def test_peek_rejects_bad_id(self):
+        with self.assertRaises(server.PixivError):
+            server.api_illust_peek(0)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

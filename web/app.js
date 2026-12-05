@@ -82,6 +82,23 @@
     tabAuthor: $('#tabAuthor'),
     panelAuthor: $('#panelAuthor'),
     authorInput: $('#authorInput'),
+    tabBrowse: $('#tabBrowse'),
+    panelBrowse: $('#panelBrowse'),
+    browseSource: $('#browseSource'),
+    browseRankingMode: $('#browseRankingMode'),
+    browseTrending: $('#browseTrending'),
+    browseNote: $('#browseNote'),
+    browseViewer: $('#browseViewer'),
+    bvTitle: $('#bvTitle'),
+    bvMeta: $('#bvMeta'),
+    bvImg: $('#bvImg'),
+    bvPrev: $('#bvPrev'),
+    bvNext: $('#bvNext'),
+    bvThumbs: $('#bvThumbs'),
+    bvTags: $('#bvTags'),
+    bvAuthor: $('#bvAuthor'),
+    bvSelect: $('#bvSelect'),
+    bvClose: $('#bvClose'),
     similarTagOptions: $('#similarTagOptions'),
     relatedOptions: $('#relatedOptions'),
     relatedBatch: $('#relatedBatch'),
@@ -285,6 +302,8 @@
     },
     seedCache: new Map(),
     seedErrors: new Map(),
+    trendingTags: [],
+    browseViewer: null,
     seedTimer: null,
     seedError: '',
     seedFetchSeq: 0,
@@ -334,7 +353,7 @@
       els.relatedBatch.value = String(saved.relatedBatch);
     }
     if (Array.isArray(saved.tags)) state.tags = saved.tags.filter((t) => typeof t === 'string').slice(0, 20);
-    if (typeof saved.mode === 'string' && (saved.mode === 'tag' || saved.mode === 'similar' || saved.mode === 'related' || saved.mode === 'user')) setMode(saved.mode, false);
+    if (typeof saved.mode === 'string' && (saved.mode === 'tag' || saved.mode === 'similar' || saved.mode === 'related' || saved.mode === 'user' || saved.mode === 'browse')) setMode(saved.mode, false);
     renderTags();
     syncConcurrency();
   }
@@ -1983,26 +2002,36 @@
   /* ── 方向切换 ───────────────────────────────────── */
 
   function setMode(mode, persist = true) {
-    if (mode !== 'tag' && mode !== 'similar' && mode !== 'related' && mode !== 'user') return;
+    if (mode !== 'tag' && mode !== 'similar' && mode !== 'related'
+      && mode !== 'user' && mode !== 'browse') return;
     state.mode = mode;
     const isTag = mode === 'tag';
     const isRelated = mode === 'related';
     const isUser = mode === 'user';
+    const isBrowse = mode === 'browse';
     els.tabTag.classList.toggle('is-active', isTag);
     els.tabSimilar.classList.toggle('is-active', mode === 'similar');
     els.tabRelated.classList.toggle('is-active', isRelated);
     els.tabAuthor.classList.toggle('is-active', isUser);
+    els.tabBrowse.classList.toggle('is-active', isBrowse);
     els.tabTag.setAttribute('aria-selected', String(isTag));
     els.tabSimilar.setAttribute('aria-selected', String(mode === 'similar'));
     els.tabRelated.setAttribute('aria-selected', String(isRelated));
     els.tabAuthor.setAttribute('aria-selected', String(isUser));
+    els.tabBrowse.setAttribute('aria-selected', String(isBrowse));
     els.panelTag.hidden = !isTag;
     els.panelSimilar.hidden = !(mode === 'similar' || isRelated);
     els.panelAuthor.hidden = !isUser;
+    els.panelBrowse.hidden = !isBrowse;
     els.similarTagOptions.hidden = isRelated;
     els.relatedOptions.hidden = !isRelated;
     els.scanBtn.hidden = isRelated;
     els.relatedStartBtn.hidden = !isRelated;
+    if (els.scanBtn) {
+      els.scanBtn.textContent = isBrowse ? '开始逛' : '扫描匹配作品';
+    }
+    if (isBrowse) loadTrendingTags();
+    syncRankingModeVisibility();
     updateNextButton();
     if (els.idNote) {
       els.idNote.textContent = isRelated
@@ -2014,7 +2043,7 @@
       els.seedNote.textContent = '';
     }
     updateCardHints();
-    if (isUser) {
+    if (isUser || isBrowse) {
       els.seedNote.hidden = true;
       els.seedNote.textContent = '';
     } else if (isTag) {
@@ -2026,9 +2055,15 @@
     if (persist) saveSettings();
   }
 
+  function syncRankingModeVisibility() {
+    if (!els.browseRankingMode) return;
+    const source = els.browseSource ? els.browseSource.value : 'ranking';
+    els.browseRankingMode.hidden = source !== 'ranking';
+  }
+
   function bindTabs() {
-    const tabs = [els.tabTag, els.tabSimilar, els.tabRelated, els.tabAuthor];
-    const modes = ['tag', 'similar', 'related', 'user'];
+    const tabs = [els.tabTag, els.tabSimilar, els.tabRelated, els.tabAuthor, els.tabBrowse];
+    const modes = ['tag', 'similar', 'related', 'user', 'browse'];
     tabs.forEach((tab, index) => {
       tab.addEventListener('click', () => setMode(modes[index]));
       tab.addEventListener('keydown', (ev) => {
@@ -2559,17 +2594,20 @@
 
   function currentPreviewPayload() {
     const isUser = state.mode === 'user';
+    const isBrowse = state.mode === 'browse';
     return {
       mode: state.mode,
       tags: state.mode === 'tag' ? state.tags : [],
       ids: (state.mode === 'similar' || state.mode === 'related') ? state.ids : [],
       user_id: isUser ? authorIdFromInput() : 0,
+      source: isBrowse && els.browseSource ? els.browseSource.value : '',
+      ranking_mode: isBrowse && els.browseRankingMode ? els.browseRankingMode.value : '',
       r18: els.r18Toggle.checked,
       work_type: getWorkType(),
       sort: els.sortSelect.value,
       limit: Number(els.limitSelect.value),
       min_bookmarks: Math.max(0, Number(els.bookmarkInput.value) || 0),
-      pages: isUser ? 2 : 5,
+      pages: isUser || isBrowse ? 2 : 5,
       seed_tag_limit: Number(els.seedTagLimit.value),
       include_related: els.includeRelated.checked,
       skip_existing: els.skipExisting.checked,
@@ -2614,7 +2652,8 @@
     setScanState(
       state.mode === 'similar' ? '正在提取画风标签并检索相似作品…'
         : state.mode === 'user' ? '正在拉取该作者的作品…'
-          : '正在按标签检索作品…',
+          : state.mode === 'browse' ? '正在逛 Pixiv…'
+            : '正在按标签检索作品…',
     );
     try {
       const data = await api('/api/preview', { method: 'POST', body: currentPreviewPayload() });
@@ -2637,10 +2676,11 @@
   function updateNextButton() {
     const isTag = state.mode === 'tag';
     const isUser = state.mode === 'user';
-    const canNext = state.itemsMode === state.mode && (isTag || isUser
+    const isBrowse = state.mode === 'browse';
+    const canNext = state.itemsMode === state.mode && (isTag || isUser || isBrowse
       ? Boolean(state.tagCursor) && state.items.length > 0
       : (state.mode === 'similar' || state.mode === 'related') && state.items.length > 0);
-    const exhausted = (isTag || isUser) ? !state.tagCursor : state.relatedExhausted;
+    const exhausted = (isTag || isUser || isBrowse) ? !state.tagCursor : state.relatedExhausted;
     [els.relatedNextBtn, els.relatedNextTop].forEach((button) => {
       if (!button) return;
       button.hidden = !canNext;
@@ -2721,7 +2761,9 @@
   }
 
   async function nextBatch() {
-    if (state.mode === 'tag' || state.mode === 'user') return nextTagBatch();
+    if (state.mode === 'tag' || state.mode === 'user' || state.mode === 'browse') {
+      return nextTagBatch();
+    }
     if (state.mode === 'similar') return nextSimilarBatch();
     return nextRelatedBatch();
   }
@@ -2865,7 +2907,8 @@
     state.itemsMode = state.mode;
     state.picked = new Map();
     items.forEach((item) => state.picked.set(item.id, true));
-    state.tagCursor = (state.mode === 'tag' || state.mode === 'user') ? (data.next_cursor || '') : '';
+    state.tagCursor = (state.mode === 'tag' || state.mode === 'user' || state.mode === 'browse')
+      ? (data.next_cursor || '') : '';
     if (state.mode === 'similar') {
       state.relatedSession = null;
       state.relatedExhausted = false;
@@ -2919,6 +2962,177 @@
 
   /* ── 结果网格 ───────────────────────────────────── */
 
+  /* ── 逛逛：发现流 + 看大图 ───────────────────────── */
+
+  async function loadTrendingTags(force = false) {
+    if (!els.browseTrending) return;
+    if (!state.connected) {
+      if (els.browseNote) {
+        els.browseNote.textContent = '连接账号后就能看热门标签，以及日榜/周榜/关注新作。';
+      }
+      return;
+    }
+    if (!force && state.trendingTags.length) {
+      renderTrendingTags();
+      return;
+    }
+    try {
+      const data = await api(`/api/trending-tags${force ? '?refresh=1' : ''}`);
+      state.trendingTags = Array.isArray(data.tags) ? data.tags : [];
+      renderTrendingTags();
+    } catch (err) {
+      if (els.browseNote) els.browseNote.textContent = `热门标签读取失败：${err.message}`;
+    }
+  }
+
+  function renderTrendingTags() {
+    if (!els.browseTrending) return;
+    els.browseTrending.textContent = '';
+    state.trendingTags.slice(0, 24).forEach((entry) => {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'chip';
+      chip.textContent = entry.translated || entry.tag;
+      chip.title = `按标签「${entry.tag}」搜索`;
+      chip.addEventListener('click', () => {
+        addTags([entry.tag]);
+        setMode('tag');
+        scan();
+      });
+      els.browseTrending.appendChild(chip);
+    });
+  }
+
+  function closeBrowseViewer() {
+    if (!els.browseViewer) return;
+    els.browseViewer.hidden = true;
+    els.bvImg.removeAttribute('src');
+    els.bvThumbs.textContent = '';
+    els.bvTags.textContent = '';
+    state.browseViewer = null;
+  }
+
+  async function openBrowseViewer(item) {
+    if (!item || !item.id || !els.browseViewer) return;
+    state.browseViewer = { item, pages: [], index: 0, tags: [], author: item.author || {} };
+    els.browseViewer.hidden = false;
+    els.bvTitle.textContent = item.title || `作品 ${item.id}`;
+    els.bvMeta.textContent = '读取中…';
+    els.bvTags.textContent = '';
+    els.bvThumbs.textContent = '';
+    els.bvImg.removeAttribute('src');
+    els.bvPrev.disabled = true;
+    els.bvNext.disabled = true;
+    try {
+      const data = await api(`/api/illust/${encodeURIComponent(item.id)}`);
+      if (!state.browseViewer || state.browseViewer.item.id !== item.id) return;
+      state.browseViewer.pages = Array.isArray(data.pages) ? data.pages : [];
+      state.browseViewer.tags = Array.isArray(data.tags) ? data.tags : [];
+      state.browseViewer.author = data.author || item.author || {};
+      els.bvMeta.textContent = `${state.browseViewer.author.name || '未知作者'} · `
+        + `${state.browseViewer.pages.length} 页 · ${Number(item.bookmarks) || 0} 收藏`;
+      renderBrowseThumbs();
+      renderBrowseTags();
+      showBrowsePage(0);
+    } catch (err) {
+      if (state.browseViewer) els.bvMeta.textContent = `读取失败：${err.message}`;
+    }
+  }
+
+  function renderBrowseThumbs() {
+    const viewer = state.browseViewer;
+    if (!viewer) return;
+    els.bvThumbs.textContent = '';
+    viewer.pages.forEach((page, index) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.setAttribute('aria-label', `第 ${index + 1} 页`);
+      const img = document.createElement('img');
+      img.loading = 'lazy';
+      img.src = page.thumb;
+      img.alt = '';
+      button.appendChild(img);
+      button.addEventListener('click', () => showBrowsePage(index));
+      els.bvThumbs.appendChild(button);
+    });
+  }
+
+  function showBrowsePage(index) {
+    const viewer = state.browseViewer;
+    if (!viewer || !viewer.pages.length) return;
+    const total = viewer.pages.length;
+    const current = Math.max(0, Math.min(total - 1, index));
+    viewer.index = current;
+    els.bvImg.src = viewer.pages[current].thumb;
+    els.bvPrev.disabled = current <= 0;
+    els.bvNext.disabled = current >= total - 1;
+    Array.from(els.bvThumbs.children).forEach((child, i) => {
+      child.classList.toggle('is-active', i === current);
+    });
+  }
+
+  function renderBrowseTags() {
+    const viewer = state.browseViewer;
+    if (!viewer) return;
+    els.bvTags.textContent = '';
+    viewer.tags.slice(0, 16).forEach((tag) => {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.textContent = tag;
+      chip.title = `按标签「${tag}」搜索`;
+      chip.addEventListener('click', () => {
+        addTags([tag]);
+        closeBrowseViewer();
+        setMode('tag');
+        scan();
+      });
+      els.bvTags.appendChild(chip);
+    });
+  }
+
+  function bindBrowseViewer() {
+    if (!els.browseViewer) return;
+    els.bvClose.addEventListener('click', closeBrowseViewer);
+    els.bvPrev.addEventListener('click', () => showBrowsePage((state.browseViewer?.index || 0) - 1));
+    els.bvNext.addEventListener('click', () => showBrowsePage((state.browseViewer?.index || 0) + 1));
+    els.bvAuthor.addEventListener('click', () => {
+      const author = (state.browseViewer && state.browseViewer.author) || {};
+      if (!author.id) {
+        showToast('这个作品没有作者信息', 'error');
+        return;
+      }
+      if (els.authorInput) els.authorInput.value = String(author.id);
+      closeBrowseViewer();
+      setMode('user');
+      scan();
+    });
+    els.bvSelect.addEventListener('click', () => {
+      const viewer = state.browseViewer;
+      if (!viewer) return;
+      state.picked.set(viewer.item.id, true);
+      renderGrid();
+      updateDownloadButton();
+      showToast('已选中，回列表点「下载所选」即可');
+    });
+    document.addEventListener('keydown', (ev) => {
+      if (!els.browseViewer || els.browseViewer.hidden) return;
+      if (ev.key === 'Escape') closeBrowseViewer();
+      if (ev.key === 'ArrowLeft') showBrowsePage((state.browseViewer?.index || 0) - 1);
+      if (ev.key === 'ArrowRight') showBrowsePage((state.browseViewer?.index || 0) + 1);
+    });
+    if (els.browseSource) {
+      els.browseSource.addEventListener('change', () => {
+        syncRankingModeVisibility();
+        if (state.mode === 'browse') scan();
+      });
+    }
+    if (els.browseRankingMode) {
+      els.browseRankingMode.addEventListener('change', () => {
+        if (state.mode === 'browse') scan();
+      });
+    }
+  }
+
   function renderGrid() {
     els.grid.textContent = '';
     const frag = document.createDocumentFragment();
@@ -2954,6 +3168,11 @@
     thumbWrap.className = 'thumb-wrap';
     thumbWrap.title = `左键点图片选中或取消，${rightClickHint()}`;
     thumbWrap.addEventListener('click', () => setCardPicked(!state.picked.get(item.id)));
+    // 双击看大图：不下载，走 /api/thumb 代理直接看原图
+    thumbWrap.addEventListener('dblclick', (ev) => {
+      ev.preventDefault();
+      openBrowseViewer(item);
+    });
     thumbWrap.addEventListener('contextmenu', (ev) => {
       ev.preventDefault();
       openCardMenu(item, ev.clientX, ev.clientY);
@@ -3998,6 +4217,7 @@
     loadSavedInputs();
     loadSavedSearches();
     bindTabs();
+    bindBrowseViewer();
     bindTagInput();
     bindSelectAll();
     renderPresets();
