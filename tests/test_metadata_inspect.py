@@ -30,6 +30,31 @@ def make_png(chunks, width=8, height=8):
     return mi.PNG_SIG + body + png_chunk(b"IEND", b"")
 
 
+def make_tiff(tag, value, typ=2):
+    """单个 ASCII 条目的最小 TIFF。"""
+    header = b"II" + struct.pack("<H", 42) + struct.pack("<I", 8)
+    data_offset = 8 + 2 + 12 + 4
+    entry = struct.pack("<HHI", tag, typ, len(value)) + struct.pack("<I", data_offset)
+    return header + struct.pack("<H", 1) + entry + struct.pack("<I", 0) + value
+
+
+def make_png_exif(tag, value):
+    tiff = make_tiff(tag, value)
+    return make_png([png_chunk(b"eXIf", b"Exif\x00\x00" + tiff)])
+
+
+def make_jpeg(payloads):
+    out = b"\xff\xd8"
+    for payload in payloads:
+        out += b"\xff\xe1" + struct.pack(">H", len(payload) + 2) + payload
+    return out + b"\xff\xd9"
+
+
+def xmp_shard(guid, total, offset, chunk):
+    header = mi._XMP_EXT_APP1 + b"\x00" + guid + struct.pack(">II", total, offset)
+    return header + chunk
+
+
 def tiff_with_duplicate_values(entries=40, value_len=2048):
     """构造 entries 个条目，全部指向同一段 value —— 不去重就是 entries 倍内存。"""
     header = b"II" + struct.pack("<H", 42) + struct.pack("<I", 8)
@@ -193,6 +218,73 @@ class PngFieldGuardTest(unittest.TestCase):
         handle.close()
         self.addCleanup(lambda: os.unlink(handle.name))
         return handle.name
+
+
+class SemanticsTest(unittest.TestCase):
+    """has_metadata（有元数据）和 has_ai_markers（有生成痕迹）必须分开。"""
+
+    def _inspect(self, data, suffix=".png"):
+        handle = tempfile.NamedTemporaryFile(suffix=suffix, delete=False)
+        handle.write(data)
+        handle.close()
+        self.addCleanup(lambda: os.unlink(handle.name))
+        return mi.inspect_image(handle.name)
+
+    def test_artist_only_is_metadata_but_not_ai(self):
+        result = self._inspect(make_png_exif(315, b"Someone\x00"))
+        self.assertTrue(result["has_metadata"], "Artist 字段没被算成元数据")
+        self.assertFalse(result["has_ai_markers"], "普通 Artist 被误判成 AI 痕迹")
+        self.assertEqual(result["generation_markers"], [])
+
+    def test_lightroom_is_not_ai(self):
+        result = self._inspect(make_png_exif(305, b"Adobe Lightroom Classic 13.0\x00"))
+        self.assertTrue(result["has_metadata"])
+        self.assertFalse(result["has_ai_markers"], "修图软件被误判成 AI 痕迹")
+
+    def test_stable_diffusion_software_is_ai(self):
+        result = self._inspect(make_png_exif(305, b"ComfyUI\x00"))
+        self.assertTrue(result["has_ai_markers"])
+
+    def test_truncated_png_is_marked_damaged(self):
+        data = mi.PNG_SIG + b"\x00\x00\x00\x0dIHDR" + b"\x00" * 13   # 只有半个头
+        result = self._inspect(data)
+        self.assertTrue(result["damaged"], "截断的文件没有标记 damaged")
+
+    def test_intact_png_is_not_damaged(self):
+        result = self._inspect(make_png([]))
+        self.assertFalse(result["damaged"])
+
+    def test_error_result_has_all_keys(self):
+        result = mi.inspect_image(os.path.join(tempfile.gettempdir(), "不存在的文件.png"))
+        self.assertFalse(result["ok"])
+        for key in ("has_metadata", "has_ai_markers", "damaged", "generation_markers"):
+            self.assertIn(key, result)
+
+
+class ExtendedXmpTest(unittest.TestCase):
+    """大段 XMP 会被拆成多个 APP1 分片，必须合并后再解析。"""
+
+    def test_shards_are_merged(self):
+        text = b"<x:xmpmeta>Stable Diffusion, steps: 30, sampler: Euler a</x:xmpmeta>"
+        guid = b"0" * 32
+        half = len(text) // 2
+        data = make_jpeg([
+            xmp_shard(guid, len(text), 0, text[:half]),
+            xmp_shard(guid, len(text), half, text[half:]),
+        ])
+        notes = []
+        fields = mi._parse_jpeg(data, notes)
+        merged = [value for key, _label, value in fields if key == "jpeg:xmp"]
+        self.assertEqual(len(merged), 1, "分片没有被合并成一个 jpeg:xmp 字段")
+        self.assertIn("Stable Diffusion", merged[0])
+
+    def test_oversized_total_is_rejected(self):
+        guid = b"1" * 32
+        data = make_jpeg([xmp_shard(guid, mi.MAX_XMP_TOTAL + 1, 0, b"x")])
+        notes = []
+        fields = mi._parse_jpeg(data, notes)
+        self.assertEqual(fields, [])
+        self.assertTrue(any("长度异常" in note for note in notes))
 
 
 if __name__ == "__main__":

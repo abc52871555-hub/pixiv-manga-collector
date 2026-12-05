@@ -68,7 +68,7 @@ MAX_ANALYZE_CHARS = 1_000_000          # 单个字段参与特征匹配的最大
 
 # ---- LSB / Alpha 隐写深扫参数（Pillow 可选；超限只跳过深扫，不影响其它解析）----
 MAX_LSB_SIDE = 8000                    # 单边像素上限，超过即跳过深扫
-MAX_LSB_PIXELS = 24_000_000            # 总像素上限（解码为 RGBA 约 96MB，峰值约 130MB）
+MAX_LSB_PIXELS = 12_000_000            # 总像素上限（解码 36MB + 转换 48MB + 拷贝 48MB，峰值约 140MB）
 LSB_PREFIX_BYTES = 2048                # magic 滑动搜索覆盖的前缀字节数
 MAX_LSB_PAYLOAD = 1_500_000            # 单次从像素中提取的嵌入数据上限（压缩/原始字节）
 MAX_LSB_JSON_SCAN = 262_144            # 无 magic 裸 JSON 兜底时最多提取的字节数
@@ -150,21 +150,23 @@ _PARAM_PATTERNS = (
     ("denoising_strength", re.compile(r"(?i)\bdenoising_strength\s*:\s*\d")),
 )
 
-# key（PNG keyword / EXIF 标签名）命中即视为“值得一提的残留”，且 value 非空
-_RESIDUAL_KEYS = frozenset(
+# key（PNG keyword / EXIF 标签名）命中含生成语义的字段才算 AI 痕迹。
+# comment / description / software 这些普通元数据故意不在里面：
+# 装上 Lightroom 的普通照片也有 Software 字段，不能因此判成 AI 作品。
+_AI_KEYS = frozenset(
     {
         "parameters",
         "prompt",
         "negativeprompt",
         "workflow",
         "sdmetadata",
-        "comment",
-        "software",
-        "description",
-        "usercomment",
-        "xpcomment",
-        "imagedescription",
     }
+)
+
+# 只有这些软件名才当作生成工具；普通的修图/相机软件不算
+_AI_SOFTWARE_RE = re.compile(
+    r"(?i)(stable\s*diffusion|comfyui|automatic1111|a1111|novelai|invokeai|"
+    r"forge|fooocus|midjourney|krita\s*ai|diffusers|sd\.next|webui)"
 )
 
 # EXIF 里我们要提取的标签（2 字节 tag -> 名称）
@@ -201,6 +203,8 @@ _TYPE_SIZES = {
 
 _XMP_APP1 = b"http://ns.adobe.com/xap/1.0/"
 _XMP_EXT_APP1 = b"http://ns.adobe.com/xmp/extension/"
+# Extended XMP 合并后的总量上限（真正的大段 XMP 通常几十 KB）
+MAX_XMP_TOTAL = 8 * 1024 * 1024
 
 
 # --------------------------------------------------------------------------- #
@@ -532,8 +536,12 @@ def _png_itxt(payload, notes, budget=None):
     return keyword, raw.decode("utf-8", "replace")
 
 
-def _parse_png(data, notes, budget=None):
-    """逐 chunk 解析 PNG，返回 [(字段key, 标签名, 文本), ...]。"""
+def _parse_png(data, notes, budget=None, state=None):
+    """逐 chunk 解析 PNG，返回 [(字段key, 标签名, 文本), ...]。
+
+    `state` 是可选的共享字典，结构损坏时会把 state["damaged"] 置 True：
+    "解析出 0 个字段"和"文件本身坏了"是两件事，调用方需要能区分。
+    """
     if not data.startswith(PNG_SIG):
         raise ValueError("PNG 签名不匹配")
 
@@ -553,6 +561,8 @@ def _parse_png(data, notes, budget=None):
             break
         if length + 4 > len(data) - pos:
             notes.append("PNG chunk 长度越界（文件可能被截断）")
+            if state is not None:
+                state["damaged"] = True
             break
         if ctype == b"IEND":
             found_iend = True
@@ -611,6 +621,8 @@ def _parse_png(data, notes, budget=None):
 
     if not found_iend:
         notes.append("PNG 未找到 IEND（文件可能被截断）")
+        if state is not None:
+            state["damaged"] = True
     if not fields:
         notes.append("PNG 未发现 tEXt/zTXt/iTXt/eXIf 文本元数据")
     return fields
@@ -620,7 +632,7 @@ def _parse_png(data, notes, budget=None):
 # JPEG
 # --------------------------------------------------------------------------- #
 
-def _handle_jpeg_app1(payload, fields, notes):
+def _handle_jpeg_app1(payload, fields, notes, xmp_ext=None):
     if payload.startswith(b"Exif\x00\x00"):
         try:
             exif_fields = _parse_exif(payload[6:], notes)
@@ -632,7 +644,41 @@ def _handle_jpeg_app1(payload, fields, notes):
         return
 
     if payload.startswith(_XMP_EXT_APP1):
-        notes.append("发现 Extended XMP 分片（未合并解析）")
+        # 大段 XMP 会被拆成多个 APP1 分片：<扩展命名空间>\0 + 32B GUID + 4B 总长 + 4B 偏移 + 数据。
+        # 以前直接 return，等于把超出单片容量的 XMP 全丢掉（关键字还可能恰好被截在分片边界）。
+        if xmp_ext is None:
+            notes.append("发现 Extended XMP 分片（无处存放，已忽略）")
+            return
+        start = len(_XMP_EXT_APP1)
+        if payload[start : start + 1] == b"\x00":
+            start += 1
+        header = payload[start : start + 40]
+        if len(header) < 40:
+            notes.append("Extended XMP 分片头不完整")
+            return
+        guid = header[:32]
+        total, offset = struct.unpack_from(">II", header, 32)
+        shard = payload[start + 40 :]
+        if total <= 0 or total > MAX_XMP_TOTAL:
+            notes.append("Extended XMP 声明长度异常（%d），跳过" % total)
+            return
+        if offset > total:
+            notes.append("Extended XMP 偏移越界（%d/%d）" % (offset, total))
+            return
+        entry = xmp_ext.setdefault(guid, {"total": total, "parts": {}})
+        entry["parts"][offset] = shard
+        collected = sum(len(part) for part in entry["parts"].values())
+        if collected < entry["total"]:
+            return
+        # 拼装：按偏移排序，缺口用空补（宁可少几个字节也别丢整段）
+        ordered = sorted(entry["parts"].items())
+        merged = b"".join(part for _offset, part in ordered)
+        xmp_ext.pop(guid, None)
+        text = _decode_text_bytes(merged[:MAX_XMP_TOTAL], ("utf-8", "latin-1"))
+        if text:
+            fields.append(("jpeg:xmp", "xmp", text))
+        else:
+            notes.append("Extended XMP 合并后无法解码为文本")
         return
 
     if payload.startswith(_XMP_APP1):
@@ -646,7 +692,7 @@ def _handle_jpeg_app1(payload, fields, notes):
             notes.append("JPEG XMP 内容无法解码为文本")
 
 
-def _parse_jpeg(data, notes):
+def _parse_jpeg(data, notes, state=None):
     """解析 JPEG 段直到 SOS；返回 [(字段key, 标签名, 文本), ...]。"""
     if data[:2] != b"\xff\xd8":
         raise ValueError("JPEG SOI 缺失")
@@ -655,6 +701,7 @@ def _parse_jpeg(data, notes):
     pos = 2
     segments = 0
     iterations = 0
+    xmp_ext = {}          # GUID -> {total, parts}：Extended XMP 分片累加区
     reached_eoi = False
     while pos < len(data):
         # standalone marker（0xFF00、0xFF01、0xFFD0-D7…）走 continue 不计 segments，
@@ -691,15 +738,21 @@ def _parse_jpeg(data, notes):
 
         if pos + 2 > len(data):
             notes.append("JPEG 段长度字段缺失，停止解析")
+            if state is not None:
+                state["damaged"] = True
             break
         seglen = struct.unpack_from(">H", data, pos)[0]
         pos += 2
         if seglen < 2:
             notes.append("JPEG 段 0xFF%02X 长度非法（%d），停止解析" % (marker, seglen))
+            if state is not None:
+                state["damaged"] = True
             break
         payload_len = seglen - 2
         if pos + payload_len > len(data):
             notes.append("JPEG 段 0xFF%02X 数据被截断，停止解析" % marker)
+            if state is not None:
+                state["damaged"] = True
             break
         if payload_len > MAX_SEGMENT_READ:
             notes.append("JPEG 段 0xFF%02X 过大（%d 字节），已跳过" % (marker, payload_len))
@@ -714,7 +767,7 @@ def _parse_jpeg(data, notes):
 
         try:
             if marker == 0xE1:
-                _handle_jpeg_app1(payload, fields, notes)
+                _handle_jpeg_app1(payload, fields, notes, xmp_ext)
             elif marker == 0xFE:
                 text = _decode_text_bytes(payload, ("utf-8", "shift_jis", "latin-1"))
                 if text and _clean_text(text):
@@ -731,7 +784,7 @@ def _parse_jpeg(data, notes):
 # WebP
 # --------------------------------------------------------------------------- #
 
-def _parse_webp(data, notes):
+def _parse_webp(data, notes, state=None):
     """解析 RIFF/WebP 的 EXIF、XMP chunk。"""
     if len(data) < 12 or data[:4] != b"RIFF" or data[8:12] != b"WEBP":
         raise ValueError("WebP RIFF 头非法")
@@ -804,7 +857,7 @@ def _gif_subblocks(data, pos):
             return b"".join(parts), pos, False
 
 
-def _parse_gif(data, notes):
+def _parse_gif(data, notes, state=None):
     """解析 GIF，收集 Comment Extension（0x21 0xFE）文本。"""
     if data[:6] not in (b"GIF87a", b"GIF89a"):
         raise ValueError("GIF 头非法")
@@ -870,8 +923,21 @@ def _parse_gif(data, notes):
 # --------------------------------------------------------------------------- #
 
 def _scan_printable(data):
-    """把文件里 >= 6 字符的连续可打印串扫出来，作为漏解析元数据的兜底。"""
+    """把文件里 >= 6 字符的连续可打印串扫出来，作为漏解析元数据的兜底。
+
+    只扫"元数据可能出现的区域"：PNG 的文本块在第一个 IDAT 之前，JPEG 的
+    COM/XMP 在 SOS 之前。像素数据里大量的可打印字节会把 5000 条上限提前吃满，
+    让兜底对文件后半段彻底失效。
+    """
     notes = []
+    if data[:8] == PNG_SIG:
+        cut = data.find(b"IDAT")
+        if 8 < cut < len(data):
+            data = data[:cut]
+    elif data[:2] == b"\xff\xd8":
+        cut = data.find(b"\xff\xda")   # SOS：之后是熵编码数据
+        if cut > 0:
+            data = data[:cut]
     if len(data) > MAX_SCAN_BYTES:
         notes.append("printable 兜底扫描只覆盖前 %d 字节" % MAX_SCAN_BYTES)
         data = data[:MAX_SCAN_BYTES]
@@ -1614,6 +1680,8 @@ def _error_result(path, fmt, error, notes=None):
         "path": path_text,
         "format": fmt,
         "has_metadata": False,
+        "has_ai_markers": False,
+        "damaged": True,
         "generation_markers": [],
         "fields": {},
         "field_count": 0,
@@ -1623,7 +1691,8 @@ def _error_result(path, fmt, error, notes=None):
     }
 
 
-def _build_result(path, fmt, raw_fields, notes, scan_strings, extra_markers=None):
+def _build_result(path, fmt, raw_fields, notes, scan_strings, extra_markers=None,
+                  damaged=False):
     """把解析出的原始字段整理成对外结构，并做 AI 残留判定。"""
     fields = {}
     labels = {}
@@ -1668,13 +1737,17 @@ def _build_result(path, fmt, raw_fields, notes, scan_strings, extra_markers=None
         for hit in hits:
             add_marker(hit)
         norm_label = _norm_label(label)
-        if norm_label in _RESIDUAL_KEYS:
+        # 只有真正指向生成流程的键才算"AI 痕迹"。
+        # comment/description/software 这类普通元数据不算 —— 否则任何
+        # Lightroom 导出的图都会被判成 AI 作品。
+        if norm_label in _AI_KEYS:
             add_marker("key:%s" % norm_label)
             evidence_candidates.append((2 if hits else 1, len(text), text))
         if norm_label == "software":
             software_value = _clean_text(text, 60)
-            if software_value:
+            if software_value and _AI_SOFTWARE_RE.search(software_value):
                 add_marker("software:%s" % software_value)
+                add_marker("key:software")
         if hits:
             strong_evidence = strong_evidence or text
 
@@ -1713,13 +1786,20 @@ def _build_result(path, fmt, raw_fields, notes, scan_strings, extra_markers=None
     else:
         evidence = scan_evidence
     evidence = _clean_text(evidence, MAX_EVIDENCE_CHARS)
-    has_metadata = bool(markers)
+    # 两个概念分开：
+    #   has_metadata  = 图里确实带了元数据（哪怕只是 Artist）
+    #   has_ai_markers = 其中含有生成流程的痕迹（才算 AI 作品）
+    # 混在一起会两头错：只有 Artist 的普通图漏报、只写了 Software 的修图照片误报。
+    has_metadata = bool(fields)
+    has_ai_markers = bool(markers)
 
     return {
         "ok": True,
         "path": path,
         "format": fmt,
         "has_metadata": has_metadata,
+        "has_ai_markers": has_ai_markers,
+        "damaged": bool(damaged),
         "generation_markers": markers,
         "fields": fields,
         "field_count": len(fields),
@@ -1785,15 +1865,16 @@ def _inspect(path):
         return _error_result(absolute, "unknown", "无法识别的图片格式")
 
     notes = []
+    state = {"damaged": False}
     try:
         if fmt == "png":
-            raw_fields = _parse_png(data, notes)
+            raw_fields = _parse_png(data, notes, state=state)
         elif fmt == "jpeg":
-            raw_fields = _parse_jpeg(data, notes)
+            raw_fields = _parse_jpeg(data, notes, state=state)
         elif fmt == "webp":
-            raw_fields = _parse_webp(data, notes)
+            raw_fields = _parse_webp(data, notes, state=state)
         else:
-            raw_fields = _parse_gif(data, notes)
+            raw_fields = _parse_gif(data, notes, state=state)
     except Exception as exc:  # pragma: no cover - 兜底，理论上不应触发
         return _error_result(absolute, fmt, "%s 解析失败: %r" % (fmt, exc), notes)
 
@@ -1819,7 +1900,8 @@ def _inspect(path):
         notes.append("另有 %d 条提示未显示" % dropped)
 
     return _build_result(
-        absolute, fmt, raw_fields, notes, scan_strings, extra_markers
+        absolute, fmt, raw_fields, notes, scan_strings, extra_markers,
+        damaged=state["damaged"],
     )
 
 

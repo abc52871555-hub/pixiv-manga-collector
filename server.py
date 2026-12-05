@@ -3233,14 +3233,19 @@ class ScanJob:
             path = os.path.join(work_dir, name)
             if _inspect_image is None:
                 result = {"ok": False, "error": "metadata_inspect.py 未加载", "format": "unknown",
-                          "has_metadata": False, "generation_markers": [], "fields": {}, "evidence": ""}
+                          "has_metadata": False, "has_ai_markers": False, "damaged": False,
+                          "generation_markers": [], "fields": {}, "evidence": ""}
             else:
                 try:
                     result = _inspect_image(path)
                 except Exception as exc:  # noqa: BLE001
                     result = {"ok": False, "error": str(exc), "format": "unknown",
-                              "has_metadata": False, "generation_markers": [], "fields": {}, "evidence": ""}
-            has = bool(result.get("has_metadata"))
+                              "has_metadata": False, "has_ai_markers": False, "damaged": False,
+                              "generation_markers": [], "fields": {}, "evidence": ""}
+            # 命中判定用"有没有 AI 痕迹"，不是"有没有任何元数据"：
+            # 只有 EXIF Artist 的普通图不该算命中，装了 Lightroom 的照片也不该算
+            has = bool(result.get("has_ai_markers", result.get("has_metadata")))
+            has_any = bool(result.get("has_metadata"))
             file_markers = [str(marker) for marker in (result.get("generation_markers") or [])]
             markers.update(file_markers)
             result_fields = result.get("fields") or {}
@@ -3254,6 +3259,8 @@ class ScanJob:
                 "file": name,
                 "format": result.get("format"),
                 "has_metadata": has,
+                "has_any_metadata": has_any,
+                "damaged": bool(result.get("damaged")),
                 "markers": file_markers[:12],
                 "fields": list(result_fields.keys())[:12],
                 "evidence": str(result.get("evidence") or "")[:300],
@@ -3261,6 +3268,8 @@ class ScanJob:
             })
 
         has_metadata = any(entry["has_metadata"] for entry in file_results)
+        has_any_metadata = any(entry.get("has_any_metadata") for entry in file_results)
+        damaged_files = sum(1 for entry in file_results if entry.get("damaged"))
         tags = [pair.get("name") for pair in illust_tag_pairs(detail)]
         sorted_markers = sorted(markers)
         exposure = self._describe_exposure(file_results, fields, sorted_markers) if has_metadata else {
@@ -3279,6 +3288,9 @@ class ScanJob:
             "dir": os.path.relpath(work_dir, STATE.output_dir).replace("\\", "/"),
             "thumb_url": illust_thumb_url(detail),
             "has_metadata": has_metadata,
+            # 有元数据的作品（可能只是 Artist）单独记一份，和"命中 AI 痕迹"区分开
+            "has_any_metadata": has_any_metadata,
+            "damaged_files": damaged_files,
             "markers": sorted_markers,
             "fields": fields,
             "evidence": evidence,
