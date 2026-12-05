@@ -2384,8 +2384,45 @@ class DownloadJob:
                             continue
                         break
                     if status in (200, 206):
+                        # 光看状态码不够：代理/门户拦截时常回 200 + 一个 HTML 错误页，
+                        # 那会被当成图片写进 .part 再 replace 成正式页，作品记成功；
+                        # 续传时服务端若忽略 Range 回了别的区间，就会把两段拼进同一文件。
+                        ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+                        if ctype and not ctype.startswith("image/") and ctype not in (
+                            "application/octet-stream", "binary/octet-stream",
+                        ):
+                            last_error = f"响应不是图片（{ctype}），可能被代理或门户拦截"
+                            _silent_remove(part_path)
+                            if attempt < 2:
+                                time.sleep(0.5 * (attempt + 1))
+                                continue
+                            break
+                        expected_total = 0
+                        if status == 206:
+                            content_range = resp.headers.get("Content-Range") or ""
+                            match = re.match(r"bytes\s+(\d+)-(\d+)/(\d+|\*)", content_range.strip())
+                            if match and int(match.group(1)) != existing:
+                                last_error = (
+                                    f"续传位置不匹配（本地 {existing} 字节，"
+                                    f"服务端从 {match.group(1)} 开始）"
+                                )
+                                _silent_remove(part_path)
+                                if attempt < 2:
+                                    time.sleep(0.5 * (attempt + 1))
+                                    continue
+                                break
+                            if match and match.group(3) != "*":
+                                expected_total = int(match.group(3))
+                        else:
+                            expected_total = _int(resp.headers.get("Content-Length"), 0)
+                        # 有 Content-Encoding 时响应体会被自动解压，长度对不上是正常的
+                        if (resp.headers.get("Content-Encoding") or "").strip().lower() not in (
+                            "", "identity",
+                        ):
+                            expected_total = 0
                         mode = "ab" if (status == 206 and existing > 0) else "wb"
                         written = existing if mode == "ab" else 0
+                        bad_content = False
                         try:
                             with open(part_path, mode) as handle:
                                 for chunk in resp.iter_content(chunk_size=65536):
@@ -2399,11 +2436,19 @@ class DownloadJob:
                                         self.total_bytes += len(chunk)
                             if written <= 0:
                                 raise RuntimeError("响应内容为空")
+                            if expected_total and written != expected_total:
+                                bad_content = True
+                                raise RuntimeError(
+                                    f"内容长度不符（写入 {written} 字节，声明 {expected_total} 字节）"
+                                )
                             os.replace(part_path, final_path)
                             return written
                         except WorkCancelled:
                             raise
                         except Exception as exc:  # noqa: BLE001 - 写入失败可重试
+                            if bad_content:
+                                # 内容被截断/污染，留着 .part 会从坏数据继续续传
+                                _silent_remove(part_path)
                             last_error = f"写入失败：{exc}"
                             if attempt < 2:
                                 time.sleep(0.7 * (attempt + 1))
@@ -4432,6 +4477,9 @@ def _library_images(work_dir, work_id, files):
         return (int(m.group(1)) if m else 9999, name.lower())
 
     images.sort(key=page_key)
+    # <img> 带不了 header，所以把 api_token 放查询参数里。
+    # 令牌只下发到已鉴权的 /api/library 响应，其它网页拿不到，也就拼不出这个 URL。
+    key = urllib.parse.quote(STATE.api_token, safe="")
     result = []
     for index, name in enumerate(images):
         rel = os.path.relpath(os.path.join(work_dir, name), STATE.output_dir).replace("\\", "/")
@@ -4439,8 +4487,8 @@ def _library_images(work_dir, work_id, files):
         result.append({
             "page": index,
             "name": name,
-            "url": f"/api/library/file?path={quoted}",
-            "thumb": f"/api/library/file?path={quoted}&amp;thumb=1".replace("&amp;", "&"),
+            "url": f"/api/library/file?path={quoted}&k={key}",
+            "thumb": f"/api/library/file?path={quoted}&thumb=1&k={key}",
         })
     return result
 
@@ -4891,6 +4939,22 @@ class Handler(BaseHTTPRequestHandler):
     def _common_headers(self):
         self.send_header("X-Content-Type-Options", "nosniff")
 
+    def _request_token(self):
+        """从请求里取 API Token：优先 header，图片请求退回 ?k= 查询参数。
+
+        `<img>` 发不了自定义 header，所以图库文件接口必须允许查询参数；
+        但完全免鉴权时，任何网页都能用 `<img src="http://127.0.0.1:.../api/library/file?path=...">`
+        猜文件是否存在、也能让本机任意进程直接把整库图片拉走。
+        """
+        token = self.headers.get("X-API-Token") or ""
+        if token:
+            return token
+        try:
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path or "").query)
+        except ValueError:
+            return ""
+        return (query.get("k") or [""])[0]
+
     def _guard_api(self, path):
         """校验 Host / Origin / 一次性 API Token，避免其它网页调用本地接口。"""
         port = self.server.server_port
@@ -4904,9 +4968,11 @@ class Handler(BaseHTTPRequestHandler):
         allowed_origins = {f"http://127.0.0.1:{port}", f"http://localhost:{port}"}
         if origin and origin not in allowed_origins:
             raise ApiError(403, "非法的来源")
-        if path in ("/api/config", "/api/thumb", "/api/library/file"):
+        # /api/config 是引导接口（只回 api_token / 布尔值，不含任何凭据），
+        # /api/thumb 代理的是公开图床图片，这两个可以免 token
+        if path in ("/api/config", "/api/thumb"):
             return
-        token = self.headers.get("X-API-Token") or ""
+        token = self._request_token()
         if not secrets.compare_digest(token, STATE.api_token):
             raise ApiError(403, "API Token 无效，请刷新页面")
 
@@ -5046,7 +5112,8 @@ class Handler(BaseHTTPRequestHandler):
                 body, content_type = api_library_file(rel_path, thumb=thumb)
             except PixivError as exc:
                 raise ApiError(404 if exc.status in (404, 502, 500) else 400, exc.message) from exc
-            self._send_bytes(body, content_type, cache="public, max-age=3600")
+            # 私有内容，别让浏览器把整库图片存进共享缓存
+            self._send_bytes(body, content_type, cache="private, max-age=3600")
             return
         if path == "/api/settings":
             self._send_json(api_get_settings())
