@@ -4330,22 +4330,37 @@ def api_open_output(payload):
 
 
 def api_output_stats():
+    """输出目录统计。以前把 output 的第一层目录数当作品数 —— 那里现在只有
+    "AI元数据扫描" 一个目录，接口会稳定返回 works=1，而实际有几百个作品。"""
+    index = _library_index()
+    if index is not None:
+        try:
+            stats = index.summary()
+            if stats.get("works"):
+                return {
+                    "ok": True,
+                    "dir": STATE.output_dir,
+                    "works": stats["works"],
+                    "bytes": stats["bytes"],
+                    "dupes": stats["dupes"],
+                }
+        except Exception:  # noqa: BLE001 - 索引坏了退回扫盘
+            pass
     works = 0
     total_bytes = 0
-    try:
-        with os.scandir(STATE.output_dir) as it:
-            for entry in it:
-                if not entry.is_dir():
-                    continue
+    root = os.path.abspath(STATE.output_dir)
+    if os.path.isdir(root):
+        try:
+            for _work_id, path, _depth in library_index.iter_work_dirs(root):
                 works += 1
-                for root, _dirs, files in os.walk(entry.path):
+                for current, _dirs, files in os.walk(path):
                     for name in files:
                         try:
-                            total_bytes += os.path.getsize(os.path.join(root, name))
+                            total_bytes += os.path.getsize(os.path.join(current, name))
                         except OSError:
                             pass
-    except OSError as exc:
-        raise PixivError(f"读取输出目录失败：{exc}", 500) from exc
+        except OSError as exc:
+            raise PixivError(f"读取输出目录失败：{exc}", 500) from exc
     return {"ok": True, "dir": STATE.output_dir, "works": works, "bytes": total_bytes}
 
 
@@ -4430,10 +4445,60 @@ def _library_images(work_dir, work_id, files):
     return result
 
 
+# 解析过的 info.json / metadata_scan.json 缓存：(路径, mtime, 大小) -> dict
+_library_json_cache = {}
+_library_json_cache_lock = threading.RLock()
+LIBRARY_JSON_CACHE_MAX = 4096
+
+
+def _library_json(path):
+    """按 mtime+大小缓存 JSON 解析结果，避免每次筛选都把 2 MB 记录重读一遍。"""
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return {}
+    key = (path, stat.st_mtime, stat.st_size)
+    with _library_json_cache_lock:
+        cached = _library_json_cache.get(key)
+    if cached is not None:
+        return cached
+    data = {}
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    with _library_json_cache_lock:
+        if len(_library_json_cache) > LIBRARY_JSON_CACHE_MAX:
+            _library_json_cache.clear()
+        _library_json_cache[key] = data
+    return data
+
+
+def _library_works():
+    """作品清单：优先用索引（一次扫盘 + SQLite），索引不可用才退回 os.walk。"""
+    root = os.path.abspath(STATE.output_dir)
+    index = _library_index()
+    if index is not None:
+        try:
+            works = index.all_works()
+        except Exception:  # noqa: BLE001
+            works = []
+        if works:
+            return root, works
+    works = []
+    if os.path.isdir(root):
+        for work_id, path, _depth in library_index.iter_work_dirs(root):
+            rel = os.path.relpath(path, root).replace("\\", "/")
+            works.append({"work_id": work_id, "dir_rel": rel, "has_info": 1, "has_scan": 1})
+    return root, works
+
+
 def _library_scan(force=False):
-    now = time.time()
     with _library_lock:
-        if not force and _library_cache["items"] and now - _library_cache["at"] < 8:
+        if not force and _library_cache["items"] and time.time() - _library_cache["at"] < 8:
             return _library_cache["items"], _library_cache["facets"]
 
     items = []
@@ -4441,115 +4506,100 @@ def _library_scan(force=False):
         "sources": {}, "types": {}, "sessions": {}, "tags": {}, "authors": {},
         "r18": {"yes": 0, "no": 0}, "hit": {"yes": 0, "no": 0},
     }
-    root = os.path.abspath(STATE.output_dir)
-    if os.path.isdir(root):
-        for current, dirs, files in os.walk(root):
-            rel_dir = os.path.relpath(current, root)
-            rel_parts = [] if rel_dir == "." else rel_dir.replace("\\", "/").split("/")
-            # 不进入隐藏目录/缩略图缓存
-            dirs[:] = [d for d in dirs if not d.startswith(".")]
-            if "info.json" not in files:
-                continue
-            dirs[:] = []
-            info = {}
-            try:
-                with open(os.path.join(current, "info.json"), encoding="utf-8") as handle:
-                    info = json.load(handle)
-            except (OSError, ValueError):
-                info = {}
-            if not isinstance(info, dict):
-                info = {}
-            work_id = _int(info.get("id"), 0)
-            if work_id <= 0:
-                m = re.match(r"(\d{4,12})_", os.path.basename(current))
-                work_id = int(m.group(1)) if m else 0
-            if work_id <= 0:
-                continue
+    root, works = _library_works()
 
-            source, session, batch = _library_source(rel_parts)
-            meta_path = os.path.join(current, "metadata_scan.json")
-            meta = {}
-            if os.path.isfile(meta_path):
-                try:
-                    with open(meta_path, encoding="utf-8") as handle:
-                        meta = json.load(handle)
-                except (OSError, ValueError):
-                    meta = {}
-            if not isinstance(meta, dict):
-                meta = {}
-            is_hit = source == "hit" or bool(meta.get("has_metadata"))
-            if is_hit:
-                source = "hit"
-            exposure = _library_exposure(meta)
-            tags = _library_tags(info.get("tags")) or _library_tags(meta.get("tags"))
-            author = info.get("author") if isinstance(info.get("author"), dict) else {}
-            if not author:
-                author = meta.get("author") if isinstance(meta.get("author"), dict) else {}
-            images = _library_images(current, work_id, files)
-            if not images:
-                continue
-            downloaded_at = str(info.get("downloaded_at") or meta.get("checked_at") or "")
-            if not downloaded_at:
-                try:
-                    downloaded_at = time.strftime(
-                        "%Y-%m-%dT%H:%M:%S", time.localtime(os.path.getmtime(current))
-                    )
-                except OSError:
-                    downloaded_at = ""
-            total_bytes = 0
+    for work in works:
+        work_id = _int(work.get("work_id") or work.get("id"), 0)
+        rel_dir = str(work.get("dir_rel") or "")
+        if work_id <= 0 or not rel_dir:
+            continue
+        current = os.path.join(root, rel_dir.replace("/", os.sep))
+        try:
+            files = [entry.name for entry in os.scandir(current) if entry.is_file()]
+        except OSError:
+            continue
+
+        info = _library_json(os.path.join(current, "info.json")) if work.get("has_info", 1) else {}
+        meta = _library_json(os.path.join(current, "metadata_scan.json")) if work.get("has_scan", 1) else {}
+        rel_parts = rel_dir.split("/")
+        source, session, batch = _library_source(rel_parts)
+        is_hit = source == "hit" or bool(meta.get("has_metadata"))
+        if is_hit:
+            source = "hit"
+        exposure = _library_exposure(meta)
+        tags = _library_tags(info.get("tags")) or _library_tags(meta.get("tags"))
+        author = info.get("author") if isinstance(info.get("author"), dict) else {}
+        if not author:
+            author = meta.get("author") if isinstance(meta.get("author"), dict) else {}
+        images = _library_images(current, work_id, files)
+        if not images:
+            continue
+        downloaded_at = str(info.get("downloaded_at") or meta.get("checked_at") or "")
+        if not downloaded_at:
+            try:
+                downloaded_at = time.strftime(
+                    "%Y-%m-%dT%H:%M:%S", time.localtime(os.path.getmtime(current))
+                )
+            except OSError:
+                downloaded_at = ""
+        # 索引里已经算好体积就别再 stat 每一张图；没有索引才逐个统计
+        total_bytes = _int(work.get("size_bytes"), 0)
+        if not total_bytes:
             for image in images:
                 try:
-                    total_bytes += os.path.getsize(
-                        os.path.join(current, image["name"])
-                    )
+                    total_bytes += os.path.getsize(os.path.join(current, image["name"]))
                 except OSError:
                     pass
-            item = {
-                "id": work_id,
-                "title": str(info.get("title") or meta.get("title") or f"作品 {work_id}"),
-                "type": str(info.get("type") or meta.get("type") or "illust"),
-                "page_count": max(1, len(images)),
-                "declared_page_count": _int(info.get("page_count"), 0),
-                "x_restrict": _int(info.get("x_restrict"), 0),
-                "bookmarks": _int(info.get("total_bookmarks"), 0),
-                "tags": tags,
-                "author": {
-                    "id": _int(author.get("id"), 0),
-                    "name": str(author.get("name") or ""),
-                    "account": str(author.get("account") or ""),
-                },
-                "create_date": str(info.get("create_date") or ""),
-                "downloaded_at": downloaded_at,
-                "source": source,
-                "session": session,
-                "batch": batch,
-                "hit": is_hit,
-                "exposure": exposure,
-                "field_count": _int(exposure.get("field_count"), 0),
-                "dir": rel_dir.replace("\\", "/"),
-                "images": images,
-                "cover": images[0]["thumb"],
-                "bytes": total_bytes,
-            }
-            items.append(item)
-            # 统计 facets
-            facets["sources"][source] = facets["sources"].get(source, 0) + 1
-            facets["types"][item["type"]] = facets["types"].get(item["type"], 0) + 1
-            if session:
-                facets["sessions"][session] = facets["sessions"].get(session, 0) + 1
-            facets["r18"]["yes" if item["x_restrict"] > 0 else "no"] += 1
-            facets["hit"]["yes" if is_hit else "no"] += 1
-            for tag in tags:
-                facets["tags"][tag] = facets["tags"].get(tag, 0) + 1
-            author_name = item["author"]["name"] or "未知作者"
-            facets["authors"][author_name] = facets["authors"].get(author_name, 0) + 1
+        declared = _int(info.get("page_count"), 0)
+        item = {
+            "id": work_id,
+            "title": str(info.get("title") or meta.get("title") or f"作品 {work_id}"),
+            "type": str(info.get("type") or meta.get("type") or "illust"),
+            "page_count": max(1, len(images)),
+            "declared_page_count": declared,
+            # 没 info.json 或页数不够：目录是半成品，界面上要能区分
+            "incomplete": (not info) or (declared > len(images)),
+            "x_restrict": _int(info.get("x_restrict"), 0),
+            "bookmarks": _int(info.get("total_bookmarks"), 0),
+            "tags": tags,
+            "author": {
+                "id": _int(author.get("id"), 0),
+                "name": str(author.get("name") or ""),
+                "account": str(author.get("account") or ""),
+            },
+            "create_date": str(info.get("create_date") or ""),
+            "downloaded_at": downloaded_at,
+            "source": source,
+            "session": session,
+            "batch": batch,
+            "hit": is_hit,
+            "exposure": exposure,
+            "field_count": _int(exposure.get("field_count"), 0),
+            "dir": rel_dir,
+            "images": images,
+            "cover": images[0]["thumb"],
+            "bytes": total_bytes,
+        }
+        items.append(item)
+        facets["sources"][source] = facets["sources"].get(source, 0) + 1
+        facets["types"][item["type"]] = facets["types"].get(item["type"], 0) + 1
+        if session:
+            facets["sessions"][session] = facets["sessions"].get(session, 0) + 1
+        facets["r18"]["yes" if item["x_restrict"] > 0 else "no"] += 1
+        facets["hit"]["yes" if is_hit else "no"] += 1
+        for tag in tags:
+            facets["tags"][tag] = facets["tags"].get(tag, 0) + 1
+        author_name = item["author"]["name"] or "未知作者"
+        facets["authors"][author_name] = facets["authors"].get(author_name, 0) + 1
 
     items.sort(key=lambda item: (item.get("downloaded_at") or "", item["id"]), reverse=True)
     for key in ("tags", "authors"):
         ordered = sorted(facets[key].items(), key=lambda pair: (-pair[1], pair[0]))
         facets[key] = [{"name": name, "count": count} for name, count in ordered[:60]]
     with _library_lock:
-        _library_cache["at"] = now
+        # 用"扫描结束时间"当缓存时间：以前用开始时间，扫描超过 8 秒的话
+        # 缓存一写好就算过期，之后每次筛选都要重扫全库
+        _library_cache["at"] = time.time()
         _library_cache["items"] = items
         _library_cache["facets"] = facets
     return items, facets
