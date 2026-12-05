@@ -39,6 +39,9 @@
     localFile: $('#localFile'),
     localPick: $('#localPick'),
     localResults: $('#localResults'),
+    singleIdInput: $('#singleIdInput'),
+    singleExtractBtn: $('#singleExtractBtn'),
+    singleNote: $('#singleNote'),
     autoLoginStatus: $('#autoLoginStatus'),
     libraryBtn: $('#libraryBtn'),
     libraryDialog: $('#libraryDialog'),
@@ -788,6 +791,85 @@
       setExtractStatus(err.message, 'error');
       return false;
     }
+  }
+
+  /* ── 单作品提取 ─────────────────────────────────── */
+
+  function singleIdFromInput() {
+    const raw = (els.singleIdInput && els.singleIdInput.value ? els.singleIdInput.value : '').trim();
+    const matches = raw.match(/\d{5,12}/g) || [];
+    return { raw, ids: matches.map(Number), count: matches.length };
+  }
+
+  async function extractSingleWork() {
+    const { raw, ids, count } = singleIdFromInput();
+    if (!raw) {
+      els.singleNote.textContent = '先填一个作品 ID，例如 152804742。';
+      els.singleNote.dataset.tone = 'error';
+      els.singleIdInput.focus();
+      return;
+    }
+    if (count !== 1) {
+      els.singleNote.textContent = count > 1
+        ? `这里只能填一个作品 ID（识别到 ${count} 个）。要批量请用「按作品找相似 → 只取这些」。`
+        : '没识别出作品 ID，请输入纯数字（5 到 12 位）。';
+      els.singleNote.dataset.tone = 'error';
+      return;
+    }
+    const workId = ids[0];
+    els.singleExtractBtn.disabled = true;
+    els.singleNote.dataset.tone = '';
+    els.singleNote.textContent = `正在提取作品 ${workId}…`;
+    try {
+      const data = await api('/api/preview', {
+        method: 'POST',
+        body: { mode: 'ids', ids: [workId], skip_existing: false },
+      });
+      const items = Array.isArray(data.items) ? data.items : [];
+      const errors = Array.isArray(data.errors) ? data.errors : [];
+      if (!items.length) {
+        const reason = errors.length ? errors[0].message : '没有取到';
+        els.singleNote.textContent = `作品 ${workId} 没有取到：${reason}`;
+        els.singleNote.dataset.tone = 'error';
+        return;
+      }
+      const item = items[0];
+      state.items = items;
+      state.itemsMode = 'ids';
+      state.picked = new Map([[item.id, true]]);
+      state.tagCursor = '';
+      state.relatedExhausted = true;
+      renderGrid();
+      els.emptyState.hidden = true;
+      els.grid.hidden = false;
+      els.selectAllWrap.hidden = false;
+      const summary = `已提取作品 ${item.id}《${(item.title || '').slice(0, 24)}》，${item.page_count} 页。`
+        + '大图已打开，可翻页查看；选中后点「下载所选」保存。';
+      state.resultSummaryText = summary;
+      els.resultSummary.textContent = summary;
+      syncSelectAll();
+      updateDownloadButton();
+      updateNextButton();
+      els.singleNote.textContent = `已提取 ${workId}（${item.page_count} 页）。`;
+      openBrowseViewer(item);
+    } catch (err) {
+      els.singleNote.textContent = err.message;
+      els.singleNote.dataset.tone = 'error';
+      showToast(err.message, 'error');
+    } finally {
+      els.singleExtractBtn.disabled = false;
+    }
+  }
+
+  function bindSingleExtract() {
+    if (!els.singleExtractBtn) return;
+    els.singleExtractBtn.addEventListener('click', extractSingleWork);
+    els.singleIdInput.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        extractSingleWork();
+      }
+    });
   }
 
   /* ── 组件检查 / 自动安装 ─────────────────────────── */
@@ -4613,6 +4695,7 @@
     bindStopAll();
     bindBrowseViewer();
     bindLocalInspector();
+    bindSingleExtract();
     if (els.installDepsBtn) els.installDepsBtn.addEventListener('click', installMissingDeps);
     if (els.recheckDepsBtn) els.recheckDepsBtn.addEventListener('click', loadCapabilities);
     bindTagInput();

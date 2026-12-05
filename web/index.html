@@ -192,8 +192,8 @@
               <option value="day" selected>日榜</option>
               <option value="week">周榜</option>
               <option value="month">月榜</option>
-              <option value="rookie">新人</option>
-              <option value="original">原创</option>
+              <option value="week_rookie">新人榜</option>
+              <option value="week_original">原创榜</option>
             </select>
           </div>
           <div class="chips" id="browseTrending" aria-label="热门标签" aria-live="polite"></div>
@@ -203,6 +203,23 @@
             关注新作需要你的账号本身有关注的人。
           </p>
         </div>
+      </div>
+    </section>
+
+    <section class="block" aria-labelledby="singleTitle">
+      <div class="block-head">
+        <h2 id="singleTitle">单作品提取</h2>
+        <span class="hint">一次一个</span>
+      </div>
+      <div class="field">
+        <label for="singleIdInput">作品 ID</label>
+        <div class="input-row">
+          <input id="singleIdInput" type="text" inputmode="numeric" autocomplete="off"
+                 spellcheck="false" placeholder="例如 152804742">
+          <button class="btn btn-primary" id="singleExtractBtn" type="button">提取</button>
+        </div>
+        <p class="field-note" id="singleNote">只输入一个作品 ID，直接把这个作品取出来；
+          提取成功会自动打开大图，可以翻页看、选中后下载。输入框里按回车也行。</p>
       </div>
     </section>
 

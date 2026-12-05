@@ -140,6 +140,24 @@ class BrowseTest(unittest.TestCase):
         self._call(ranking_mode="week")
         self.assertTrue(any(call[1] == "week" for call in self.client.calls if call[0] == "ranking"))
 
+    def test_ranking_modes_match_pixiv_names(self):
+        """新人/原创的接口名是 week_rookie / week_original，写成 rookie 会 400。"""
+        self.assertEqual(
+            server.RANKING_MODES,
+            ("day", "week", "month", "week_rookie", "week_original"),
+        )
+        for mode in ("week_rookie", "week_original"):
+            self.client.calls.clear()
+            self._call(ranking_mode=mode)
+            passed = [call[1] for call in self.client.calls if call[0] == "ranking"]
+            self.assertIn(mode, passed, f"{mode} 没有原样传给 Pixiv")
+
+    def test_unknown_ranking_mode_falls_back_to_day(self):
+        self.client.calls.clear()
+        self._call(ranking_mode="not-a-mode")
+        passed = [call[1] for call in self.client.calls if call[0] == "ranking"]
+        self.assertIn("day", passed)
+
     def test_new_uses_max_illust_id(self):
         data, _warnings = self._call(source="new", pages=1)
         self.assertEqual(data["source"], "new")

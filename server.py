@@ -115,8 +115,9 @@ MAX_PREVIEW_CALLS = 40
 # 单次请求体上限：本地接口最大的请求是批量 ID，8 MB 已经非常宽裕
 MAX_REQUEST_BODY = 8 * 1024 * 1024
 
-# "逛逛"的排行榜模式（和 Pixiv App 一致）
-RANKING_MODES = ("day", "week", "month", "rookie", "original")
+# "逛逛"的排行榜模式。名字必须和 Pixiv App API 一致：
+# 新人是 week_rookie、原创是 week_original，写成 rookie/original 会直接 400。
+RANKING_MODES = ("day", "week", "month", "week_rookie", "week_original")
 
 # 通用标签黑名单（相似模式抽取种子标签时过滤）
 GENERIC_TAGS = {
@@ -1788,6 +1789,11 @@ def preview_by_browse(client, payload, budget, warnings):
                     state["offset"] = int(state.get("offset", 0)) + 30
             except PixivError as exc:
                 if page_index == 0:
+                    if source == "ranking" and "400" in str(exc):
+                        raise PixivError(
+                            f"这个榜单 Pixiv 暂时没返回数据（{exc}）。换一个榜单或稍后再试。",
+                            exc.status or 502,
+                        ) from exc
                     raise
                 warnings.append(f"第 {page_index + 1} 页获取失败：{exc}")
                 break
