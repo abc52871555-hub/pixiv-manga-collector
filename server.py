@@ -61,7 +61,7 @@ except Exception:  # noqa: BLE001 - 元数据模块缺失时仍可运行其他�
 # ---------------------------------------------------------------------------
 
 APP_NAME = "Pixiv 漫画采集器"
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 WEB_DIR = os.path.join(BASE_DIR, "web")
@@ -885,6 +885,8 @@ class AppState:
         self.auto_logins = {}
         self.auto_login_lock = threading.RLock()
         self.auto_login_proc = None
+        # 启动时用密钥文件自动连接的状态：idle / running / ok / fail / none
+        self.auto_login = {"state": "idle", "message": ""}
         self.related_sessions = {}
         self.related_lock = threading.RLock()
 
@@ -1899,6 +1901,53 @@ def api_illust_peek(illust_id):
 
 
 # ---------------------------------------------------------------------------
+# 预览：只取指定作品
+# ---------------------------------------------------------------------------
+
+def preview_by_ids(client, payload, budget, warnings):
+    """只取指定的作品 ID，不做任何相似度检索。
+
+    对应朋友提的"我只想弄这两个"：给几个 ID，就返回这几个，
+    没删/没隐藏就一定能拿到；单个 ID 失败不影响其它。
+    """
+    ids = parse_ids(payload.get("ids"))[:MAX_IDS_PREVIEW]
+    if not ids:
+        raise PixivError("请提供至少一个作品 ID", 400)
+    skip_existing = _bool(payload.get("skip_existing"), False)
+    downloaded_ids = scan_downloaded_ids()
+    items = []
+    errors = []
+    for work_id in ids:
+        if budget.left() <= 0:
+            warnings.append(f"API 调用次数达到上限，剩余 {len(ids) - len(items) - len(errors)} 个 ID 未获取")
+            break
+        try:
+            detail = client.illust_detail(work_id, budget=budget)
+        except PixivError as exc:
+            errors.append({"id": work_id, "message": exc.message})
+            continue
+        item = build_item(detail, [], 1.0, downloaded_ids)
+        if skip_existing and item["already_downloaded"]:
+            continue
+        items.append(item)
+    if errors:
+        warnings.append(f"{len(errors)} 个作品 ID 获取失败")
+    return {
+        "mode": "ids",
+        "items": items,
+        "errors": errors,
+        "seed": {"tags": [], "ids": ids, "warnings": []},
+        "candidates": len(ids),
+        "next_cursor": "",
+        "exhausted": True,
+    }
+
+
+# 一次最多取多少个指定作品（每个都要一次详情请求）
+MAX_IDS_PREVIEW = 100
+
+
+# ---------------------------------------------------------------------------
 # 预览：相似模式
 # ---------------------------------------------------------------------------
 
@@ -2264,7 +2313,7 @@ def do_preview(payload):
     """预览入口：分发 tag / similar / user 三种模式。"""
     started = time.time()
     mode = str(payload.get("mode") or "tag").lower()
-    if mode not in ("tag", "similar", "user", "browse"):
+    if mode not in ("tag", "similar", "user", "browse", "ids"):
         raise PixivError(f"不支持的 mode：{mode}", 400)
 
     # 若从未连接过但存在密钥文件，则使用内存中的 refresh_token 惰性登录
@@ -2281,6 +2330,8 @@ def do_preview(payload):
         result = preview_by_user(STATE.client, payload, budget, warnings)
     elif mode == "browse":
         result = preview_by_browse(STATE.client, payload, budget, warnings)
+    elif mode == "ids":
+        result = preview_by_ids(STATE.client, payload, budget, warnings)
     else:
         result = preview_by_similar(STATE.client, payload, budget, warnings)
 
@@ -2301,6 +2352,7 @@ def do_preview(payload):
         "warnings": warnings,
         "next_cursor": result.get("next_cursor", ""),
         "exhausted": result.get("exhausted", False),
+        "errors": result.get("errors", []),
     }
 
 
@@ -4329,6 +4381,7 @@ def api_config():
         "has_default_token": bool(token),
         "key_account": account,
         "api_token": STATE.api_token,
+        "auto_login": dict(STATE.auto_login),
         "settings": settings_snapshot(),
     }
 
@@ -4826,6 +4879,38 @@ def api_job_active():
     if job is None or not job.is_running():
         return {"ok": True, "job_id": None, "job": None}
     return {"ok": True, "job_id": job.id, "job": job.snapshot()}
+
+
+def api_stop_all():
+    """一键停掉所有在跑的任务：AI 扫描 + 所有下载任务。
+
+    这是给"界面卡住、看不到任务也停不掉"准备的兜底：
+    不看前端状态，直接把服务端还活着的任务全部取消。
+    """
+    stopped = []
+    with STATE.scans_lock:
+        scan = STATE.active_scan
+    if scan is not None and scan.is_running():
+        try:
+            scan.stop()
+            stopped.append("scan")
+        except Exception:  # noqa: BLE001
+            pass
+    with STATE.jobs_lock:
+        jobs = list(STATE.jobs.values())
+        active = STATE.active_job
+    if active is not None and active not in jobs:
+        jobs.append(active)
+    for job in jobs:
+        if job is not None and job.is_running():
+            job.cancel_event.set()
+            try:
+                job._log("warn", "收到「全部停止」，正在停止…")
+            except Exception:  # noqa: BLE001
+                pass
+            stopped.append(f"job:{job.id}")
+    safe_print(f"[任务] 全部停止：{', '.join(stopped) or '没有在跑的任务'}", flush=True)
+    return {"ok": True, "stopped": stopped, "count": len(stopped)}
 
 
 def api_job_snapshot(job_id):
@@ -5689,6 +5774,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/preview":
             self._send_json(do_preview(self._read_json()))
             return
+        if path == "/api/stop-all":
+            self._send_json(api_stop_all())
+            return
         if path == "/api/related/start":
             self._send_json(api_related_start(self._read_json()))
             return
@@ -5813,6 +5901,42 @@ class QuietThreadingHTTPServer(ThreadingHTTPServer):
         super().handle_error(request, client_address)
 
 
+def _probe_existing_instance(url):
+    """探测端口上跑的是不是本程序；是就返回版本号，否则返回空字符串。"""
+    try:
+        resp = requests.get(url + "/api/config", timeout=2)
+        if resp.status_code != 200:
+            return ""
+        data = resp.json()
+    except Exception:  # noqa: BLE001
+        return ""
+    if isinstance(data, dict) and data.get("ok") and data.get("api_token"):
+        return str(data.get("version") or "未知版本")
+    return ""
+
+
+def _auto_login_with_saved_key(key_data):
+    """启动时用保存的 refresh_token 直接登录，省掉"每次打开点一下连接账号"。
+
+    放在后台线程里做：网络慢或者 Pixiv 抽风时不能拖住服务启动。
+    """
+    token = str((key_data or {}).get("refresh_token") or "").strip()
+    if not token:
+        STATE.auto_login = {"state": "none", "message": "没有找到保存的密钥"}
+        return
+    STATE.auto_login = {"state": "running", "message": "正在用保存的密钥自动连接…"}
+    try:
+        user = STATE.client.login(token)
+    except Exception as exc:  # noqa: BLE001 - 自动连接失败不致命，页面上还能手动连
+        STATE.auto_login = {"state": "fail", "message": str(exc)}
+        safe_print(f"[自动连接] 失败：{exc}", flush=True)
+        safe_print("           可以在页面上手动点「连接账号」", flush=True)
+        return
+    display = user.get("name") or user.get("account") or ""
+    STATE.auto_login = {"state": "ok", "message": f"已自动连接 {display}".strip()}
+    safe_print(f"[自动连接] 成功：{display}", flush=True)
+
+
 def main(argv=None):
     try:
         sys.stdout.reconfigure(errors="replace")
@@ -5836,7 +5960,6 @@ def main(argv=None):
 
     key_path, key_data = load_key_file(args.key_file)
     url = f"http://127.0.0.1:{args.port}"
-
     safe_print("=" * 62)
     safe_print(f"  {APP_NAME}  v{APP_VERSION}  （后端服务）")
     safe_print("=" * 62)
@@ -5856,10 +5979,26 @@ def main(argv=None):
     try:
         httpd = QuietThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     except OSError as exc:
+        # 端口被占最常见的原因是"上一个实例没退干净"（朋友反馈的"只能重启电脑"）。
+        # 如果占着端口的其实是我们自己，就别报错让人去换端口，直接打开页面。
+        existing = _probe_existing_instance(url)
+        if existing:
+            safe_print(f"[提示] {url} 上已经有一个本程序在运行（{existing}）")
+            safe_print("       直接使用它即可；要重启请先关掉旧窗口。")
+            if args.open_browser:
+                try:
+                    webbrowser.open(url)
+                except Exception:  # noqa: BLE001
+                    pass
+            return 0
         safe_print(f"[错误] 端口 {args.port} 无法监听：{exc}")
         safe_print("       请换一个端口：python server.py --port 8766")
         return 1
     httpd.daemon_threads = True
+
+    threading.Thread(
+        target=_auto_login_with_saved_key, args=(key_data,), name="auto-login", daemon=True
+    ).start()
 
     if args.open_browser:
         try:

@@ -88,8 +88,7 @@
     browseRankingMode: $('#browseRankingMode'),
     browseTrending: $('#browseTrending'),
     browseNote: $('#browseNote'),
-    browseViewer: $('#browseViewer'),
-    bvTitle: $('#bvTitle'),
+    browseViewer: $('#browseViewer'),    bvTitle: $('#bvTitle'),
     bvMeta: $('#bvMeta'),
     bvImg: $('#bvImg'),
     bvPrev: $('#bvPrev'),
@@ -99,6 +98,10 @@
     bvAuthor: $('#bvAuthor'),
     bvSelect: $('#bvSelect'),
     bvClose: $('#bvClose'),
+    stopAllBtn: $('#stopAllBtn'),
+    idActionSwitch: $('#idActionSwitch'),
+    idActionSimilar: $('#idActionSimilar'),
+    idActionExact: $('#idActionExact'),
     similarTagOptions: $('#similarTagOptions'),
     relatedOptions: $('#relatedOptions'),
     relatedBatch: $('#relatedBatch'),
@@ -304,6 +307,8 @@
     seedErrors: new Map(),
     trendingTags: [],
     browseViewer: null,
+    idAction: 'similar',   // similar = 找相似；exact = 只取这些 ID
+    autoLoginTimer: null,
     seedTimer: null,
     seedError: '',
     seedFetchSeq: 0,
@@ -2030,6 +2035,8 @@
     if (els.scanBtn) {
       els.scanBtn.textContent = isBrowse ? '开始逛' : '扫描匹配作品';
     }
+    if (els.idActionSwitch) els.idActionSwitch.hidden = isRelated;
+    syncScanLabel();
     if (isBrowse) loadTrendingTags();
     syncRankingModeVisibility();
     updateNextButton();
@@ -2208,7 +2215,13 @@
       els.idChips.appendChild(chip);
     });
     const n = state.ids.length;
-    if (!n) {
+    if (state.idAction === 'exact') {
+      // 只取模式：不要提示"提取画风标签"，那会让人以为还在找相似
+      els.idNote.textContent = n
+        ? `已识别 ${n} 个作品，将直接取这几个本身，不去找相似。`
+        : '只按这些 ID 取作品本身，不去找相似；取到后直接勾选下载。最多 10 个。';
+      delete els.idNote.dataset.tone;
+    } else if (!n) {
       els.idNote.textContent = '从 2 到 10 个作品里提取画风标签，再按标签相似度寻找同风格作品。';
       delete els.idNote.dataset.tone;
     } else if (n === 1) {
@@ -2619,6 +2632,9 @@
       startRelatedCrawl();
       return;
     }
+    if (state.mode === 'similar' && state.idAction === 'exact') {
+      return scanExactIds();
+    }
     if (state.scanning || state.jobId || isScanRunning()) return;
     if (!state.connected) {
       setScanState('请先连接账号后再扫描。', 'error');
@@ -2920,8 +2936,10 @@
     els.grid.hidden = items.length === 0;
     els.selectAllWrap.hidden = items.length === 0;
     const summaryText = items.length
-      ? `共 ${items.length} 个作品，按匹配度排序。左键点图片选中，${rightClickHint()}。`
-      : '没有结果';    state.resultSummaryText = summaryText;
+      ? `共 ${items.length} 个作品，${state.mode === 'browse' ? '按榜单/新作顺序' : '按匹配度排序'}。`
+        + `左键点图片选中，${rightClickHint()}。`
+      : '没有结果';
+    state.resultSummaryText = summaryText;
     els.resultSummary.textContent = summaryText;
     syncSelectAll();
     updateDownloadButton();
@@ -3131,6 +3149,131 @@
         if (state.mode === 'browse') scan();
       });
     }
+  }
+
+  function syncScanLabel() {
+    if (!els.scanBtn) return;
+    if (state.mode === 'browse') {
+      els.scanBtn.textContent = '开始逛';
+    } else if (state.mode === 'similar' && state.idAction === 'exact') {
+      els.scanBtn.textContent = '只取这些';
+    } else {
+      els.scanBtn.textContent = '扫描匹配作品';
+    }
+  }
+
+  function setIdAction(action) {
+    state.idAction = action === 'exact' ? 'exact' : 'similar';
+    const isExact = state.idAction === 'exact';
+    els.idActionSimilar.classList.toggle('is-active', !isExact);
+    els.idActionExact.classList.toggle('is-active', isExact);
+    syncScanLabel();
+    if (els.idNote) {
+      els.idNote.textContent = isExact
+        ? '只按这些 ID 取作品本身，不去找相似；取到后直接勾选下载。最多 10 个。'
+        : '从 2 到 10 个作品里提取画风标签，再按标签相似度寻找同风格作品。';
+    }
+  }
+
+  function bindIdAction() {
+    if (!els.idActionSimilar || !els.idActionExact) return;
+    els.idActionSimilar.addEventListener('click', () => setIdAction('similar'));
+    els.idActionExact.addEventListener('click', () => setIdAction('exact'));
+    setIdAction(state.idAction || 'similar');
+  }
+
+  async function scanExactIds() {
+    const ids = parseIds(els.idInput.value);
+    if (!ids.length) {
+      setScanState('请先填写至少一个作品 ID。', 'error');
+      els.idInput.focus();
+      return;
+    }
+    if (state.scanning) return;
+    state.scanning = true;
+    els.scanBtn.disabled = true;
+    const oldLabel = els.scanBtn.textContent;
+    els.scanBtn.textContent = '读取中…';
+    setScanState(`正在读取 ${ids.length} 个作品…`);
+    try {
+      const data = await api('/api/preview', {
+        method: 'POST',
+        // 明确指定了就一定要看到：不受「跳过已下载」影响
+        body: { mode: 'ids', ids, skip_existing: false },
+      });
+      const items = Array.isArray(data.items) ? data.items : [];
+      const errors = Array.isArray(data.errors) ? data.errors : [];
+      state.items = items;
+      state.itemsMode = 'ids';
+      state.picked = new Map();
+      items.forEach((item) => state.picked.set(item.id, true));
+      state.tagCursor = '';
+      state.relatedExhausted = true;
+      state.relatedSession = null;
+      renderGrid();
+      renderSeed(data.seed);
+      els.emptyState.hidden = items.length > 0;
+      els.grid.hidden = items.length === 0;
+      els.selectAllWrap.hidden = items.length === 0;
+      const failed = errors.length
+        ? `，${errors.length} 个读取失败：${errors.map((e) => `${e.id}（${e.message}）`).join('；')}`
+        : '';
+      const summary = items.length
+        ? `只取到 ${items.length} 个作品${failed}。左键点图片选中，${rightClickHint()}。`
+        : `没有取到作品${failed}`;
+      state.resultSummaryText = summary;
+      els.resultSummary.textContent = summary;
+      setScanState(summary, items.length ? 'ok' : 'error');
+      syncSelectAll();
+      updateDownloadButton();
+      updateNextButton();
+    } catch (err) {
+      setScanState(err.message, 'error');
+      showToast(err.message, 'error');
+    } finally {
+      state.scanning = false;
+      els.scanBtn.disabled = false;
+      els.scanBtn.textContent = oldLabel;
+      syncScanLabel();
+    }
+  }
+
+  async function stopAllTasks() {
+    if (!els.stopAllBtn) return;
+    els.stopAllBtn.disabled = true;
+    try {
+      const data = await api('/api/stop-all', { method: 'POST', body: {} });
+      const count = Number(data.count) || 0;
+      state.jobId = null;
+      state.scan.id = null;
+      state.scan.view = false;
+      state.scan.snapshot = null;
+      clearTimeout(state.pollTimer);
+      clearTimeout(state.scan.timer);
+      els.dock.dataset.state = 'idle';
+      els.cancelBtn.hidden = true;
+      els.aiScanToggle.checked = false;
+      applyWorkspaceView();
+      updateDownloadButton();
+      updateStopAllVisibility();
+      showToast(count ? `已停止 ${count} 个任务` : '没有在跑的任务');
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      els.stopAllBtn.disabled = false;
+    }
+  }
+
+  function updateStopAllVisibility() {
+    if (!els.stopAllBtn) return;
+    const busy = Boolean(state.jobId) || isScanRunning();
+    els.stopAllBtn.hidden = !busy;
+  }
+
+  function bindStopAll() {
+    if (!els.stopAllBtn) return;
+    els.stopAllBtn.addEventListener('click', stopAllTasks);
+    updateStopAllVisibility();
   }
 
   function renderGrid() {
@@ -3399,6 +3542,7 @@
   function applyJob(job) {
     if (!job) return;
     state.job = job;
+    updateStopAllVisibility();
     const totalWorks = Number(job.total_works) || 0;
     const doneWorks = Number(job.done_works) || 0;
     const totalPages = Number(job.total_pages) || 0;
@@ -3512,6 +3656,7 @@
     els.sparkNote.hidden = false;
     els.sparkNote.textContent = '任务结束，速度曲线已定格';
     updateDownloadButton();
+    updateStopAllVisibility();
 
     const done = Number(job.done_works) || 0;
     const skipped = Number(job.skipped_works) || 0;
@@ -3780,6 +3925,7 @@
     if (!scan) return;
     state.scan.snapshot = scan;
     state.scan.view = true;
+    updateStopAllVisibility();
     els.scanMetrics.hidden = false;
     els.wsTitle.textContent = 'AI 扫描结果';
     els.resultSummary.textContent = scan.state === 'running'
@@ -4217,6 +4363,8 @@
     loadSavedInputs();
     loadSavedSearches();
     bindTabs();
+    bindIdAction();
+    bindStopAll();
     bindBrowseViewer();
     bindTagInput();
     bindSelectAll();
@@ -4402,6 +4550,12 @@
         state.user = cfg.user;
         renderAccount();
       }
+      state.autoLogin = cfg.auto_login || null;
+      if (cfg.auto_login && cfg.auto_login.state === 'running') {
+        // 服务端正在用保存的密钥登录，等它一会儿，别让用户还要手点一下
+        els.connectNote.textContent = '正在用保存的密钥自动连接…';
+        pollAutoLogin(0);
+      }
       updateDownloadButton();
       if (state.outputDir) {
         els.openOutputBtn.title = state.outputDir;
@@ -4415,6 +4569,38 @@
 
     await adoptActiveScan();
     await adoptActiveJob();
+  }
+
+  function pollAutoLogin(attempt) {
+    clearTimeout(state.autoLoginTimer);
+    state.autoLoginTimer = setTimeout(async () => {
+      try {
+        const cfg = await api('/api/config');
+        if (cfg.user) {
+          state.connected = true;
+          state.user = cfg.user;
+          state.apiToken = cfg.api_token || state.apiToken;
+          state.autoLogin = cfg.auto_login || null;
+          renderAccount();
+          updateDownloadButton();
+          els.connectNote.textContent = '已用保存的密钥自动连接。';
+          delete els.connectNote.dataset.tone;
+          showToast(`已自动连接 ${cfg.user.name || cfg.user.account || ''}`.trim());
+          return;
+        }
+        const auto = cfg.auto_login || {};
+        if (auto.state === 'running' && attempt < 8) {
+          pollAutoLogin(attempt + 1);
+          return;
+        }
+        if (auto.state === 'fail') {
+          els.connectNote.textContent = `自动连接失败：${auto.message}。可以手动点「连接账号」重试。`;
+          els.connectNote.dataset.tone = 'error';
+        }
+      } catch (err) {
+        if (attempt < 8) pollAutoLogin(attempt + 1);
+      }
+    }, attempt === 0 ? 600 : 1200);
   }
 
   document.addEventListener('DOMContentLoaded', init);
