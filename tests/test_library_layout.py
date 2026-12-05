@@ -155,6 +155,51 @@ class LayoutTest(unittest.TestCase):
         self.assertEqual(check["works"], 1)
         self.assertEqual(check["scattered"], [])
 
+    # -- 迁移后的一致性 -------------------------------------------------
+
+    def test_origin_is_stamped_into_info_json(self):
+        """路径变了以后，作品库还得知道这个作品是从哪个会话/批次来的。"""
+        self.make_session()
+        old_rel = "AI元数据扫描/20261101-101109_6f1a22/batch_002/1011_甲"
+        self.make_work(old_rel, 1011, 1)
+        plan = library_layout.plan(self.root)
+        library_layout.apply(plan, dry_run=False, merge=True)
+        with open(os.path.join(self.root, "作品", "1011_甲", "info.json"), encoding="utf-8") as handle:
+            info = json.load(handle)
+        self.assertEqual(info["origin"]["source"], "scan")
+        self.assertEqual(info["origin"]["session"], "20261101-101109_6f1a22")
+        self.assertEqual(info["origin"]["batch"], "batch_002")
+        self.assertEqual(info["origin"]["path_before_migration"], old_rel)
+
+    def test_report_dir_is_rewritten(self):
+        """报告里的 dir 还指着旧路径的话，历史命中点开会 404。"""
+        session = self.make_session()
+        old_rel = "AI元数据扫描/20261101-101109_6f1a22/batch_001/1012_甲"
+        self.make_work(old_rel, 1012, 1)
+        report_path = os.path.join(session, "report.json")
+        with open(report_path, "w", encoding="utf-8") as handle:
+            json.dump({"works": [{"id": 1012, "dir": old_rel, "has_metadata": True}]}, handle)
+
+        plan = library_layout.plan(self.root)
+        result = library_layout.apply(plan, dry_run=False, merge=True)
+        self.assertGreaterEqual(result["synced_json"], 1)
+        with open(report_path, encoding="utf-8") as handle:
+            data = json.load(handle)
+        self.assertEqual(data["works"][0]["dir"], "作品/1012_甲")
+
+    def test_metadata_scan_dir_is_rewritten(self):
+        self.make_session()
+        old_rel = "AI元数据扫描/20261101-101109_6f1a22/batch_001/1013_甲"
+        base = self.make_work(old_rel, 1013, 1)
+        with open(os.path.join(base, "metadata_scan.json"), "w", encoding="utf-8") as handle:
+            json.dump({"id": 1013, "dir": old_rel, "has_metadata": False}, handle)
+
+        plan = library_layout.plan(self.root)
+        library_layout.apply(plan, dry_run=False, merge=True)
+        with open(os.path.join(self.root, "作品", "1013_甲", "metadata_scan.json"), encoding="utf-8") as handle:
+            record = json.load(handle)
+        self.assertEqual(record["dir"], "作品/1013_甲")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

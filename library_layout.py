@@ -51,12 +51,123 @@ WORKS_DIR_NAME = "作品"
 SCAN_DIR_NAME = "AI元数据扫描"
 # 命中副本：每个会话里单独收藏的副本，不参与迁移
 HIT_DIR_NAME = "命中作品"
+# 扫描记录文件名（与 server.py 保持一致）
+SCAN_NAME = "metadata_scan.json"
 # 迁移记录文件名前缀（以 _ 开头，不会被当成作品目录）
 MANIFEST_PREFIX = "_迁移记录-"
 
 
 def _rel(path: str, root: str) -> str:
     return normalize_rel(os.path.relpath(path, root))
+
+
+def _origin_of(rel: str) -> dict:
+    """从当前路径推出作品来源：会话、批次、是否命中副本。
+
+    迁移之后路径里就没有这些信息了，所以必须在搬之前记下来。
+    """
+    parts = rel.split("/") if rel else []
+    if not parts:
+        return {}
+    if parts[0] != SCAN_DIR_NAME:
+        return {"source": "download", "path": rel}
+    session = parts[1] if len(parts) > 1 else ""
+    batch = ""
+    hit = False
+    if len(parts) > 2 and parts[2] == HIT_DIR_NAME:
+        hit = True
+    elif len(parts) > 2 and str(parts[2]).startswith("batch_"):
+        batch = parts[2]
+    return {
+        "source": "hit" if hit else "scan",
+        "session": session,
+        "batch": batch,
+        "path_before_migration": rel,
+    }
+
+
+def _stamp_origin(work_dir: str, rel: str, dry_run: bool) -> bool:
+    """把来源写进 info.json，路径变了以后作品库仍然知道它从哪来。"""
+    if dry_run:
+        return True
+    info_path = os.path.join(work_dir, "info.json")
+    info = {}
+    if os.path.isfile(info_path):
+        try:
+            with open(info_path, encoding="utf-8") as handle:
+                info = json.load(handle)
+        except (OSError, ValueError):
+            info = {}
+    if not isinstance(info, dict):
+        info = {}
+    info["origin"] = _origin_of(rel)
+    info["origin"]["migrated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime())
+    try:
+        tmp = info_path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as handle:
+            json.dump(info, handle, ensure_ascii=False, indent=2)
+        os.replace(tmp, info_path)
+        return True
+    except OSError:
+        return False
+
+
+def _rewrite_json_dir(path: str, mapping: dict, dry_run: bool) -> bool:
+    """把 JSON 里的 dir 字段从旧路径改到新路径（报告和 metadata_scan.json 都有）。"""
+    if not os.path.isfile(path):
+        return False
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return False
+    changed = False
+
+    def fix(entry):
+        nonlocal changed
+        if not isinstance(entry, dict):
+            return
+        old = str(entry.get("dir") or "")
+        if old in mapping:
+            entry["dir"] = mapping[old]
+            changed = True
+
+    if isinstance(data, dict):
+        fix(data)
+        works = data.get("works")
+        if isinstance(works, list):
+            for work in works:
+                fix(work)
+        batches = data.get("batches")
+        if isinstance(batches, list):
+            for batch in batches:
+                fix(batch)
+    if not changed or dry_run:
+        return changed
+    try:
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
+        return True
+    except OSError:
+        return False
+
+
+def _sync_references(root: str, mapping: dict, moved_dirs, dry_run: bool) -> int:
+    """迁移后同步所有引用旧路径的 JSON：会话报告 + 作品自己的 metadata_scan.json。"""
+    changed = 0
+    for work_dir in moved_dirs:
+        if _rewrite_json_dir(os.path.join(work_dir, SCAN_NAME), mapping, dry_run):
+            changed += 1
+    scan_root = os.path.join(root, SCAN_DIR_NAME)
+    if os.path.isdir(scan_root):
+        for entry in os.scandir(scan_root):
+            if not entry.is_dir():
+                continue
+            if _rewrite_json_dir(os.path.join(entry.path, "report.json"), mapping, dry_run):
+                changed += 1
+    return changed
 
 
 def _classify(rel: str) -> str:
@@ -245,12 +356,19 @@ def apply(plan_data: dict, dry_run: bool = True, merge: bool = False) -> dict:
         os.makedirs(shelf, exist_ok=True)
 
     # 1) 把作品搬到货架
+    mapping = {}          # 旧相对路径 -> 新相对路径
+    moved_dirs = []
+    stamped = 0
     for move in plan_data["moves"]:
         src = os.path.join(root, move["src_rel"].replace("/", os.sep))
         dst = os.path.join(root, move["dst_rel"].replace("/", os.sep))
         record = {"action": "move", "from": move["src_rel"], "to": move["dst_rel"],
                   "work_id": move["work_id"]}
+        # 搬之前先把来源写进 info.json：路径一变，会话/批次/命中这几项就查不出来了
+        if _stamp_origin(src, move["src_rel"], dry_run):
+            stamped += 1
         if dry_run:
+            mapping[move["src_rel"]] = move["dst_rel"]
             actions.append({**record, "ok": True})
             continue
         try:
@@ -262,6 +380,8 @@ def apply(plan_data: dict, dry_run: bool = True, merge: bool = False) -> dict:
                 os.replace(src, dst)          # 同盘重命名，5 GB 也是瞬间
             except OSError:
                 shutil.move(src, dst)          # 跨盘才走复制
+            mapping[move["src_rel"]] = move["dst_rel"]
+            moved_dirs.append(dst)
             actions.append({**record, "ok": True})
         except OSError as exc:
             errors.append({**record, "error": str(exc)})
@@ -281,7 +401,10 @@ def apply(plan_data: dict, dry_run: bool = True, merge: bool = False) -> dict:
                     "work_id": group["work_id"], "files": moved, "ok": True,
                 })
 
-    # 3) 清理迁移后变空的批次/会话目录
+    # 3) 同步所有还指着旧路径的 JSON（会话报告里的 dir、作品自己的 metadata_scan.json）
+    synced = _sync_references(root, mapping, moved_dirs, dry_run) if mapping else 0
+
+    # 4) 清理迁移后变空的批次/会话目录
     if not dry_run:
         scan_root = os.path.join(root, SCAN_DIR_NAME)
         for move in plan_data["moves"]:
@@ -297,6 +420,8 @@ def apply(plan_data: dict, dry_run: bool = True, merge: bool = False) -> dict:
         "moved": sum(1 for item in actions if item["action"] == "move"),
         "merged_files": sum(item.get("files", 0) for item in actions if item["action"] == "merge"),
         "removed_dirs": sum(1 for item in actions if item["action"] == "rmdir"),
+        "stamped": stamped,
+        "synced_json": synced,
     }
 
     if not dry_run:

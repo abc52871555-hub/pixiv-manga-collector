@@ -4571,6 +4571,12 @@ def _library_scan(force=False):
         meta = _library_json(os.path.join(current, "metadata_scan.json")) if work.get("has_scan", 1) else {}
         rel_parts = rel_dir.split("/")
         source, session, batch = _library_source(rel_parts)
+        # 迁移到 output/作品/ 之后路径里没有会话信息了，改读 info.json 里记的来源
+        origin = info.get("origin") if isinstance(info.get("origin"), dict) else {}
+        if origin:
+            source = str(origin.get("source") or source)
+            session = str(origin.get("session") or session)
+            batch = str(origin.get("batch") or batch)
         is_hit = source == "hit" or bool(meta.get("has_metadata"))
         if is_hit:
             source = "hit"
