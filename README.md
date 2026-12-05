@@ -93,8 +93,11 @@ python server.py --port 8765 --key-file "C:\path\pixiv_通行密钥.json" --open
 Pixiv漫画采集器/
 ├─ server.py              本地后端：Pixiv API、下载、扫描、设置
 ├─ metadata_inspect.py    图片元数据检查（纯标准库 + 可选 Pillow 深扫）
+├─ library_index.py       作品索引（SQLite）：去重与库浏览不再扫目录名
+├─ library_layout.py      作品目录收敛工具（默认只出计划，不动磁盘）
 ├─ token_login.py         一键登录窗口（pywebview，可选）
 ├─ web/                   米白色单页界面
+├─ tests/                 单元测试（标准库 unittest，无需额外依赖）
 ├─ 启动.bat               Windows 启动脚本
 ├─ requirements.txt
 ├─ docs/preview.png       安全截图
@@ -102,6 +105,29 @@ Pixiv漫画采集器/
 ├─ settings.json          设置（运行时生成，不提交）
 └─ logs/                  日志（运行时生成，不提交）
 ```
+
+### 作品索引
+
+`output/.library.db` 是作品索引，记录每个作品目录在哪、有几页、多大。
+它是派生数据，删掉会按磁盘重建。有了它，"这个作品下过没有"不再依赖
+"作品必须放在 output 第一层"这个假设，同一作品出现两份目录也只算一个。
+
+```powershell
+python library_index.py --root output --stats --verify   # 统计并与暴力扫盘比对
+```
+
+### 整理作品目录
+
+扫描任务会把作品下进批次目录（`output/AI元数据扫描/{会话}/batch_xxx/{id}_标题/`）。
+`library_layout.py` 可以把它们收敛到统一的 `output/作品/`，**默认只看不动**：
+
+```powershell
+python library_layout.py --root output --plan            # 只出计划
+python library_layout.py --root output --apply --merge   # 真正执行并合并重复副本
+```
+
+搬运是同盘重命名（不复制数据），只清理变空的批次目录，每次执行都会写
+`output/作品/_迁移记录-<时间>.json`，每条源→目标都能回溯。
 
 ## 设置
 
@@ -140,9 +166,14 @@ Pixiv漫画采集器/
 ## 开发检查
 
 ```bash
-python -m py_compile server.py metadata_inspect.py token_login.py
+python -m py_compile server.py metadata_inspect.py token_login.py library_index.py library_layout.py
 node --check web/app.js
+python -m unittest discover -s tests -v
 ```
+
+测试只用标准库 `unittest`，不需要额外依赖；`tests/` 里既有目录扫描/索引的
+功能测试，也有针对元数据解析器的对抗性样本（畸形 PNG/EXIF、解压炸弹、
+IFD 扇出），用来确认各项上限真的生效。
 
 ## 已知限制
 
