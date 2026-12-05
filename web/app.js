@@ -262,6 +262,7 @@
     autoLoginSession: null,
     autoLoginTimer: null,
     apiToken: '',
+    hasKeyFile: false,
     settings: null,
     menuItem: null,
     history: {
@@ -594,7 +595,7 @@
 
   async function connect() {
     const token = els.tokenInput.value.trim();
-    if (!token) {
+    if (!token && !state.hasKeyFile) {
       els.connectNote.textContent = '请先填入 refresh_token。';
       els.connectNote.dataset.tone = 'error';
       els.tokenInput.focus();
@@ -4040,12 +4041,16 @@
       const cfg = await api('/api/config');
       state.apiToken = cfg.api_token || '';
       state.outputDir = cfg.output_dir || '';
+      state.hasKeyFile = !!cfg.has_key;
       applySettingsToUi(cfg.settings || null);
-      if (cfg.default_token) els.tokenInput.value = cfg.default_token;
       if (cfg.has_key) {
         els.keySource.textContent = '已从密钥文件读取';
         els.keySource.title = cfg.key_file || '';
         els.rememberKey.checked = false;
+        // 后端不再把 refresh_token 下发给页面；密钥文件里的内容由后端在连接时自己读取
+        if (!els.tokenInput.value) {
+          els.tokenInput.placeholder = '密钥文件已就绪，留空直接点连接即可';
+        }
       } else {
         els.keySource.textContent = '未找到密钥文件';
       }

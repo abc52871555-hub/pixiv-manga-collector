@@ -3466,6 +3466,12 @@ def api_job_retry(job_id):
 # ---------------------------------------------------------------------------
 
 def api_config():
+    """引导信息。
+
+    这里**不返回** refresh_token 原文：本服务在 loopback 上不为本机进程提供真实
+    鉴权（api_token 只是挡网页跨源调用），把第三方凭据放在 HTTP 响应里等于
+    谁都能取走。前端改成"密钥文件已就绪"的提示，连接时由后端自己读文件。
+    """
     key_data = STATE.key_data or {}
     token = str(key_data.get("refresh_token") or "")
     account = str(key_data.get("account") or "")
@@ -3477,7 +3483,7 @@ def api_config():
         "key_file": STATE.key_path or KEY_FILE_IN_DIR,
         "output_dir": STATE.output_dir,
         "version": APP_VERSION,
-        "default_token": token,
+        "has_default_token": bool(token),
         "key_account": account,
         "api_token": STATE.api_token,
         "settings": settings_snapshot(),
@@ -3486,6 +3492,10 @@ def api_config():
 
 def api_connect(payload):
     token = str(payload.get("refresh_token") or "").strip()
+    if not token:
+        # 前端不再从 /api/config 拿 token 预填输入框，这里用密钥文件兜底，
+        # 保持"密钥文件已就绪时直接点连接"的体验。
+        token = str((STATE.key_data or {}).get("refresh_token") or "").strip()
     if not token:
         raise PixivError("请填写 refresh_token", 400)
     remember = _bool(payload.get("remember"), False)

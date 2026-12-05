@@ -6,6 +6,21 @@
 - 本程序只在 `127.0.0.1` 上监听，本地 API 带一次性 Token 和 Host/Origin 校验。
 - 如果怀疑密钥泄露，请立刻在 Pixiv 账号设置中撤销会话并重新登录，然后更新本地密钥文件。
 
+## 本地 API 的信任边界
+
+`127.0.0.1` 是**共享**的：同一台机器上的任何进程、任何用户都能连上本地端口。
+因此本项目的安全边界是这样划的：
+
+- 本地接口**假设调用方是本机用户**，`X-API-Token` 只用于挡浏览器跨源调用
+  （没有响应头 CORS，网页读不到内容），它不是防本机进程的密码。
+- 正因为不防本机进程，**Pixiv 凭据绝不出现在任何 HTTP 响应里**：
+  `/api/config` 只回 `has_key` / `has_default_token` 这类布尔值，不回 `refresh_token` 原文；
+  需要用到时由后端自己读密钥文件（例如 `/api/connect` 留空提交即使用密钥文件里的 token）。
+- 删除、写入这类破坏性操作仍然要求 `X-API-Token`，避免网页被诱导发起请求。
+
+如果你在多用户机器上使用，或者不相信本机其它程序，请把 `output/` 与
+`pixiv_通行密钥.json` 放到只有你能读的目录，并在用完后关闭服务。
+
 ## 报告安全问题
 
 请优先使用 GitHub 仓库的 **Private vulnerability reporting**（Security → Report a vulnerability）提交，不要在公开 Issue 中粘贴密钥、token、代理密码或完整日志。
