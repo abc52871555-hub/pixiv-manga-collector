@@ -355,6 +355,59 @@ def _init_library_index():
     return index
 
 
+def _prune_scan_reports(work_ids):
+    """把已删除的作品从历史扫描报告里摘掉，返回改动的报告数。
+
+    只删目录不同步报告的话，下次扫描 `_load_previous_scanned` 会从旧报告里
+    把 id 读回 seen_ids —— 删掉的作品被当成"扫描过"，永远不再下载；
+    历史命中列表也会继续列一个目录已经不存在的作品。
+    """
+    try:
+        ids = {int(value) for value in (work_ids or []) if int(value) > 0}
+    except (TypeError, ValueError):
+        return 0
+    if not ids:
+        return 0
+    root = os.path.join(STATE.output_dir, AI_SCAN_DIR_NAME)
+    if not os.path.isdir(root):
+        return 0
+    try:
+        entries = [entry for entry in os.scandir(root) if entry.is_dir()]
+    except OSError:
+        return 0
+    changed = 0
+    for entry in entries:
+        path = os.path.join(entry.path, "report.json")
+        if not os.path.isfile(path):
+            continue
+        try:
+            with open(path, encoding="utf-8") as handle:
+                data = json.load(handle)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        works = data.get("works")
+        if not isinstance(works, list):
+            continue
+        kept = [work for work in works if _int(work.get("id"), 0) not in ids]
+        if len(kept) == len(works):
+            continue
+        data["works"] = kept
+        stats = data.get("stats")
+        if isinstance(stats, dict):
+            stats["inspected"] = len(kept)
+            stats["hits"] = sum(1 for work in kept if work.get("has_metadata"))
+        try:
+            if ScanJob._atomic_write_text(
+                path, json.dumps(data, ensure_ascii=False, indent=2)
+            ):
+                changed += 1
+        except Exception:  # noqa: BLE001
+            pass
+    return changed
+
+
 def find_work_dir(work_id):
     """在 output 下查找 {id}_标题 目录（任意深度）；找不到返回 None。
 
@@ -1968,6 +2021,7 @@ class DownloadJob:
         self.done_works = 0
         self.skipped_works = 0
         self.failed_works = 0
+        self.cancelled_works = 0
         self.total_pages = 0
         self.done_pages = 0
         self.total_bytes = 0
@@ -2039,6 +2093,7 @@ class DownloadJob:
                 "done_works": self.done_works,
                 "skipped_works": self.skipped_works,
                 "failed_works": self.failed_works,
+                "cancelled_works": self.cancelled_works,
                 "total_pages": self.total_pages,
                 "done_pages": self.done_pages,
                 "total_bytes": self.total_bytes,
@@ -2099,8 +2154,8 @@ class DownloadJob:
         work_dir = find_work_dir(item["id"])
         if not work_dir:
             return False
-        if not os.path.isfile(os.path.join(work_dir, "info.json")):
-            return False
+        # 完整性只看页文件：以前还要求 info.json 存在，结果"有页文件但 info.json 没写成"
+        # 的目录既被预览当成已下载、又被这里当成不存在，用户开着跳过已下载就永远补不回来。
         have = count_page_files(work_dir, item["id"])
         if have < expected_pages:
             return False
@@ -2177,8 +2232,9 @@ class DownloadJob:
                 self._fail(item, "页数为 0")
                 continue
 
-            # 页数之前未知时，拿到详情后再做一次跳过检查
-            if item["_known_pages"] <= 0 and self._maybe_skip(item, total):
+            # 拿到详情后一定用真实页数再判一次：前端传来的 page_count 可能偏小，
+            # 10 页的作品只要目录里有 1 页就会被误判"已存在"，剩下的页永远漏下。
+            if self._maybe_skip(item, total):
                 continue
 
             with self.lock:
@@ -2242,17 +2298,45 @@ class DownloadJob:
             self._log("info", f"完成 {work_id}《{item['title']}》（{item['pages']} 页 / {format_bytes(item['bytes'])}）")
         except WorkCancelled:
             with self.lock:
-                item["state"] = "failed"
+                # 取消不是失败：单独记一个状态，否则"重试失败作品"会把用户主动
+                # 取消的作品全部再下一遍
+                item["state"] = "cancelled"
                 item["error"] = "已取消"
-                self.failed_works += 1
+                self.cancelled_works += 1
             self._log("warn", f"已取消 {work_id}《{item['title']}》")
         except Exception as exc:  # noqa: BLE001
             self._fail(item, str(exc))
         finally:
             with self.lock:
                 self.current = [entry for entry in self.current if entry is not current]
-            self._write_info(item, work_dir)
-            _register_work_dir(work_dir)
+                state = item["state"]
+            # 只有真正下完才写 info.json 并登记索引。失败/取消的作品以前也会写，
+            # 留下"page_count 完整 + 实际只有一两页"的目录，被索引和预览当成已下载，
+            # 后续永远不会补页。
+            if state == "done":
+                self._write_info(item, work_dir)
+                _register_work_dir(work_dir)
+            elif work_dir:
+                self._mark_incomplete(work_dir, item, state)
+
+    def _mark_incomplete(self, work_dir, item, state):
+        """给没下完的作品目录留一个标记，别让残缺目录冒充完整作品。"""
+        if not work_dir or not os.path.isdir(work_dir):
+            return
+        payload = {
+            "id": item["id"],
+            "state": state,
+            "pages_done": item.get("pages_done") or 0,
+            "pages_total": item.get("pages") or 0,
+            "error": item.get("error") or "",
+            "at": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime()),
+        }
+        path = os.path.join(work_dir, INCOMPLETE_MARKER)
+        try:
+            with open(path, "w", encoding="utf-8") as handle:
+                json.dump(payload, handle, ensure_ascii=False, indent=2)
+        except OSError:
+            pass
 
     def _fetch_page(self, work_id, index, page, work_dir):
         """下载单页，支持 .part 断点续传；失败重试 2 次；原图失败回退 large。"""
@@ -2403,7 +2487,13 @@ class DownloadJob:
             with self.lock:
                 self.stop_event.set()
                 if self.state == "running":
-                    self.state = "cancelled" if self.cancel_event.is_set() else "done"
+                    if self.cancel_event.is_set():
+                        self.state = "cancelled"
+                    elif self.done_works == 0 and self.failed_works > 0:
+                        # 一个都没下成却报 done，只轮询 state 的调用方会以为成功了
+                        self.state = "error"
+                    else:
+                        self.state = "done"
                 self.phase = "finished"
                 self.finished_at = now_ms()
                 self.speed_bps = 0.0
@@ -2475,10 +2565,15 @@ def prune_jobs(keep=30):
 
 AI_SCAN_DIR_NAME = "AI元数据扫描"
 IMAGE_FILE_RE = re.compile(r"^\d+_p\d+\.(?:jpg|jpeg|png|webp|gif)$", re.IGNORECASE)
+# 没下完的作品目录里留这个标记（点开头，不会被当成图片，也不影响作品库遍历）
+INCOMPLETE_MARKER = ".incomplete.json"
 
 
 class ScanJob:
     """AI 元数据扫描：持续发现 AI 作品 → 每批直接下载 → 检查原图元数据。"""
+
+    # 连续这么多轮没发现新作品就自动收工，避免空转
+    MAX_EMPTY_ROUNDS = 6
 
     def __init__(self, scan_id, config):
         self.id = scan_id
@@ -2497,6 +2592,7 @@ class ScanJob:
         self.downloaded_total = 0
         self.hits_total = 0
         self.failed_total = 0
+        self.empty_rounds = 0
         self.seen_ids = set()
         self.seed_ids = set(config.get("ids") or [])
         self.current_batch = []
@@ -2513,6 +2609,8 @@ class ScanJob:
         self._word_next = {}
         self._pool = []
         self._pool_ids = set()
+        # 本批失败过的 id：放回池子重试一次，别让一次 429 把作品永久丢掉
+        self._retried_ids = set()
         self._related_crawl = None
         self._related_pending = []
 
@@ -2723,29 +2821,42 @@ class ScanJob:
         if not self.config.get("skip_scanned", True):
             return
         root = os.path.join(STATE.output_dir, AI_SCAN_DIR_NAME)
-        if not os.path.isdir(root):
-            return
-        try:
-            sessions = [entry.path for entry in os.scandir(root) if entry.is_dir()]
-        except OSError:
-            return
-        sessions.sort(key=lambda path: os.path.basename(path), reverse=True)
-        loaded = 0
-        for path in sessions[:8]:
-            report = os.path.join(path, "report.json")
-            if not os.path.isfile(report):
-                continue
+        if os.path.isdir(root):
             try:
-                with open(report, encoding="utf-8") as handle:
-                    data = json.load(handle)
-            except (OSError, ValueError):
-                continue
-            for work in data.get("works", []) or []:
-                work_id = _int(work.get("id"), 0)
-                if work_id > 0:
-                    self.seen_ids.add(work_id)
-                    loaded += 1
-        if loaded:
+                sessions = [entry.path for entry in os.scandir(root) if entry.is_dir()]
+            except OSError:
+                sessions = []
+            # 以前只看最近 8 个会话：更早的会话一旦超出，里面的作品会被重新下载。
+            # 报告很小（几 KB），全读一遍远比重复下载便宜。
+            for path in sessions:
+                report = os.path.join(path, "report.json")
+                if not os.path.isfile(report):
+                    continue
+                try:
+                    with open(report, encoding="utf-8") as handle:
+                        data = json.load(handle)
+                except (OSError, ValueError):
+                    continue
+                for work in data.get("works", []) or []:
+                    work_id = _int(work.get("id"), 0)
+                    if work_id > 0:
+                        self.seen_ids.add(work_id)
+
+        # 报告可能缺失（进程被强杀时整批都没写），但磁盘上的作品目录还在。
+        # 光信 report 会导致这些作品被重新下载成第二份目录，所以再补一遍索引 ——
+        # 只补"扫描目录下的"或"带扫描记录的"，普通下载作品不在 skip_scanned 的语义里。
+        index = _library_index()
+        if index is not None:
+            try:
+                for work in index.all_works():
+                    rel = str(work.get("dir_rel") or "")
+                    if work.get("has_scan") or rel.startswith(AI_SCAN_DIR_NAME + "/"):
+                        work_id = _int(work.get("work_id"), 0)
+                        if work_id > 0:
+                            self.seen_ids.add(work_id)
+            except Exception:  # noqa: BLE001 - 索引坏了不影响扫描本身
+                pass
+        if self.seen_ids:
             self._log("info", f"已跳过历史扫描过的作品 {len(self.seen_ids)} 个")
 
     def _collect_seed_tags(self):
@@ -2920,7 +3031,8 @@ class ScanJob:
                 data = STATE.client.search_illust(word, sort="date_desc", page_url=next_url)
             except PixivError as exc:
                 self._log("warn", f"搜索「{word}」失败：{exc}")
-                self._word_next[word] = None
+                # 别清游标：清成 None 下一轮会从第 1 页重新开始，
+                # 第 1 页的结果早已在 seen_ids 里，扫描原地打转还白烧配额
                 attempts += 1
                 self.cancel_event.wait(2.0)
                 continue
@@ -2966,6 +3078,10 @@ class ScanJob:
         )
         job.output_dir = batch_dir
         job._log = lambda level, text: self._log(level, f"[批次{index}] {text}")  # noqa: E731
+        if self.cancel_event.is_set():
+            # 停止请求可能正好落在"发现完成 → downloader 赋值"之间，
+            # 这里必须把取消传递下去，否则整批还会照常下完
+            job.cancel_event.set()
         self.downloader = job
         try:
             job.run()
@@ -2980,6 +3096,7 @@ class ScanJob:
         records = []
         batch_hits = 0
         item_hit = {}
+        pending_relocate = []
         for item in list(job._items):
             if item.get("state") == "done" and item.get("dir"):
                 record = self._inspect_work(item, index)
@@ -2990,14 +3107,22 @@ class ScanJob:
                 with self.lock:
                     self.inspected_total += 1
                     if record.get("has_metadata"):
-                        self._relocate_hit(record)
                         self.hits_total += 1
                         batch_hits += 1
                         self.hits.append(self._hit_summary(record))
                         exposure = record.get("exposure") or {}
                         self._log("warn", f"命中元数据 {record['id']}《{record['title'][:24]}》：{exposure.get('summary') or ', '.join(record.get('fields', {}).keys())[:80]}")
+                if record.get("has_metadata"):
+                    # 搬目录是几十 MB 的 IO，绝不能放在锁里做：
+                    # 前端每秒轮询 snapshot()、停止按钮也要拿这把锁，命中越多界面越卡
+                    pending_relocate.append(record)
             elif item.get("state") == "failed":
                 self._log("warn", f"作品 {item['id']} 下载失败：{item.get('error') or '未知错误'}")
+
+        for record in pending_relocate:
+            self._relocate_hit(record)
+
+        self._requeue_failed(job._items)
 
         with self.lock:
             self.works.extend(records)
@@ -3019,6 +3144,28 @@ class ScanJob:
                     entry["state"] = "hit"
         self._write_report()
         self._log("info", f"第 {index} 批完成：下载 {job.done_works}，命中 {batch_hits}")
+
+    def _requeue_failed(self, items):
+        """本批下载失败的作品放回池子，整个会话里再试一次。
+
+        发现阶段一看到作品就写进 seen_ids，而失败只打一行日志：
+        一次超时/429 之后，这个 id 会被后续所有发现步骤当成"见过"过滤掉，
+        本次扫描再也不会尝试。这里把它拎出来、清掉 seen 标记、放回池子。
+        """
+        for item in items:
+            if item.get("state") != "failed":
+                continue
+            work_id = item.get("id")
+            if not work_id or work_id in self._retried_ids:
+                continue
+            self._retried_ids.add(work_id)
+            self.seen_ids.discard(work_id)
+            self._pool_ids.discard(work_id)
+            detail = item.get("_detail")
+            self._pool.append(detail if isinstance(detail, dict) else {
+                "id": work_id, "title": item.get("title") or "",
+            })
+            self._log("info", f"作品 {work_id} 失败，已放回队列重试一次")
 
     def _inspect_work(self, item, batch_index):
         work_id = item["id"]
@@ -3266,10 +3413,20 @@ class ScanJob:
                 if self.cancel_event.is_set():
                     break
                 if not batch:
-                    self._log("warn", "本轮没有发现新的 AI 作品，10 秒后重试")
+                    # 持续扫描时"搜到的全是见过的"迟早是常态。以前这里只会每 10 秒
+                    # 重试一次、永远不停：max_batches 只在有批次时自增，磁盘上限也因为
+                    # 没有新目录而永不触发，用户设的上限形同虚设。
+                    self.empty_rounds += 1
+                    if self.empty_rounds >= self.MAX_EMPTY_ROUNDS:
+                        self._log("info", f"连续 {self.empty_rounds} 轮没有发现新的作品，自动结束扫描")
+                        break
+                    wait = min(10 * self.empty_rounds, 60)
+                    self._log("warn", f"本轮没有发现新的 AI 作品，{wait} 秒后重试"
+                                      f"（连续 {self.empty_rounds}/{self.MAX_EMPTY_ROUNDS} 轮）")
                     self.phase = "waiting"
-                    self.cancel_event.wait(10)
+                    self.cancel_event.wait(wait)
                     continue
+                self.empty_rounds = 0
                 self._run_batch(batch)
                 self.cancel_event.wait(1.5)
         except PixivError as exc:
@@ -4616,6 +4773,7 @@ def api_library_delete(payload):
     root = os.path.abspath(STATE.output_dir)
     deleted = []
     errors = []
+    deleted_ids = []
     for rel_path in dirs:
         try:
             target = _resolve_library_work_dir(rel_path)
@@ -4627,6 +4785,7 @@ def api_library_delete(payload):
             shutil.rmtree(target)
             deleted.append(os.path.relpath(target, root).replace("\\", "/"))
             _forget_work_dir(work_id)
+            deleted_ids.append(work_id)
             # 清理变空的 batch 目录
             parent = os.path.dirname(target)
             while parent != root and os.path.basename(parent).startswith("batch_"):
@@ -4644,7 +4803,10 @@ def api_library_delete(payload):
         _library_cache["at"] = 0
         _library_cache["items"] = []
         _library_cache["facets"] = {}
-    return {"ok": True, "deleted": deleted, "errors": errors}
+    pruned = _prune_scan_reports(deleted_ids)
+    if pruned:
+        safe_print(f"[库] 已从 {pruned} 份扫描报告里移除被删作品", flush=True)
+    return {"ok": True, "deleted": deleted, "errors": errors, "pruned_reports": pruned}
 
 
 

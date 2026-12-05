@@ -3,6 +3,7 @@
     python -m unittest discover -s tests -v
 """
 
+import json
 import os
 import sys
 import tempfile
@@ -11,6 +12,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import library_index  # noqa: E402
 import server  # noqa: E402
 
 
@@ -129,6 +131,96 @@ class TestLimits(unittest.TestCase):
             data, content_type = server._thumb_fallback(path)
             self.assertEqual(data, b"abc")
             self.assertEqual(content_type, "image/jpeg")
+
+
+class TestScanReportPruning(unittest.TestCase):
+    """删作品要同步报告，否则下次扫描还以为"已经扫过了"。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = self._tmp.name
+        self._old_output = server.STATE.output_dir
+        server.STATE.output_dir = self.root
+        self.session = os.path.join(self.root, server.AI_SCAN_DIR_NAME, "20261201-000000_abc")
+        os.makedirs(self.session, exist_ok=True)
+        self.report = os.path.join(self.session, "report.json")
+        payload = {
+            "works": [
+                {"id": 111, "has_metadata": True},
+                {"id": 222, "has_metadata": False},
+                {"id": 333, "has_metadata": True},
+            ],
+            "stats": {"inspected": 3, "hits": 2},
+        }
+        with open(self.report, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, ensure_ascii=False)
+
+    def tearDown(self):
+        server.STATE.output_dir = self._old_output
+        # 索引把 .library.db 打开着，Windows 上不关掉就删不了临时目录
+        library_index.close_index()
+        self._tmp.cleanup()
+
+    def _load(self):
+        with open(self.report, encoding="utf-8") as handle:
+            return json.load(handle)
+
+    def test_removes_deleted_work_and_fixes_stats(self):
+        changed = server._prune_scan_reports([111, 333])
+        self.assertEqual(changed, 1)
+        data = self._load()
+        self.assertEqual([work["id"] for work in data["works"]], [222])
+        self.assertEqual(data["stats"]["inspected"], 1)
+        self.assertEqual(data["stats"]["hits"], 0)
+
+    def test_no_match_leaves_report_untouched(self):
+        before = os.path.getmtime(self.report)
+        changed = server._prune_scan_reports([999])
+        self.assertEqual(changed, 0)
+        self.assertEqual(len(self._load()["works"]), 3)
+        self.assertEqual(os.path.getmtime(self.report), before)
+
+    def test_empty_input_is_noop(self):
+        self.assertEqual(server._prune_scan_reports([]), 0)
+        self.assertEqual(server._prune_scan_reports(None), 0)
+
+
+class TestMaybeSkip(unittest.TestCase):
+    """已存在判定：只看页文件够不够，不再要求 info.json。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = self._tmp.name
+        self._old_output = server.STATE.output_dir
+        server.STATE.output_dir = self.root
+        work_dir = os.path.join(self.root, "777_无info")
+        os.makedirs(work_dir, exist_ok=True)
+        for index in range(3):
+            with open(os.path.join(work_dir, f"777_p{index:02d}.jpg"), "wb") as handle:
+                handle.write(b"x")
+
+        class FakeJob:
+            lock = threading.RLock()
+            skip_existing = True
+            skipped_works = 0
+            _log = staticmethod(lambda *args, **kwargs: None)
+
+        self.job = FakeJob()
+
+    def tearDown(self):
+        server.STATE.output_dir = self._old_output
+        library_index.close_index()
+        self._tmp.cleanup()
+
+    def test_skips_when_pages_complete_even_without_info_json(self):
+        item = {"id": 777, "state": "queued", "dir": "", "pages": 0, "pages_done": 0}
+        self.assertTrue(server.DownloadJob._maybe_skip(self.job, item, 3))
+        self.assertEqual(item["state"], "skipped")
+
+    def test_does_not_skip_when_pages_missing(self):
+        item = {"id": 777, "state": "queued", "dir": "", "pages": 0, "pages_done": 0}
+        self.assertFalse(server.DownloadJob._maybe_skip(self.job, item, 5))
+        self.assertEqual(item["state"], "queued")
 
 
 if __name__ == "__main__":

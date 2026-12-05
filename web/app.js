@@ -3238,7 +3238,7 @@
       const card = els.grid.querySelector(`.card[data-id="${item.id}"]`);
       if (!card) return;
       const status = $('.card-state', card);
-      const textMap = { done: '已下载', skipped: '已存在', failed: '失败' };
+      const textMap = { done: '已下载', skipped: '已存在', failed: '失败', cancelled: '已取消' };
       if (item.state && textMap[item.state]) {
         card.dataset.download = item.state;
         if (status) {
@@ -3538,7 +3538,7 @@
     }
     const batchSize = Number(scan.batch_size) || getScanBatchSize();
     const current = Array.isArray(scan.current_batch) ? scan.current_batch : [];
-    const doneStates = new Set(['done', 'hit', 'skipped', 'failed']);
+    const doneStates = new Set(['done', 'hit', 'skipped', 'failed', 'cancelled']);
     const doneInBatch = current.filter((entry) => doneStates.has(entry.state)).length;
     const download = scan.download || null;
     const donePages = download ? Number(download.done_pages) || 0 : 0;
