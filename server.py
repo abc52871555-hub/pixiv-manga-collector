@@ -1270,6 +1270,39 @@ def _is_style_tag(name):
 # 预览：标签模式
 # ---------------------------------------------------------------------------
 
+# ---------------------------------------------------------------------------
+# 预览：翻页余量
+# ---------------------------------------------------------------------------
+
+# 一次抓 pages 页却只取 limit 条时，多出来的候选不能扔 —— 扔了就等于把整页跳过，
+# 而 next_url 已经翻到后面去了，那批作品再也拿不回来。
+# 这里把余量存进进程内的一次性令牌，下一批先发余量，发完再回到真实 next_url。
+_PREVIEW_CARRY = OrderedDict()
+_PREVIEW_CARRY_TTL = 600.0
+_PREVIEW_CARRY_MAX = 32
+_PREVIEW_CARRY_PREFIX = "carry:"
+_preview_carry_lock = threading.Lock()
+
+
+def _carry_put(payload):
+    token = uuid.uuid4().hex[:12]
+    with _preview_carry_lock:
+        _PREVIEW_CARRY[token] = {**payload, "at": time.time()}
+        while len(_PREVIEW_CARRY) > _PREVIEW_CARRY_MAX:
+            _PREVIEW_CARRY.popitem(last=False)
+    return token
+
+
+def _carry_take(token):
+    with _preview_carry_lock:
+        entry = _PREVIEW_CARRY.pop(token, None)
+    if not entry:
+        return None
+    if time.time() - entry.get("at", 0) > _PREVIEW_CARRY_TTL:
+        return None
+    return entry
+
+
 def preview_by_tag(client, payload, budget, warnings):
     tags = parse_tags(payload.get("tags"))
     if not tags:
@@ -1293,6 +1326,21 @@ def preview_by_tag(client, payload, budget, warnings):
     else:
         cursor_main = str(cursor_raw or "").strip()
     is_cursor = bool(cursor_main or cursor_manga)
+
+    # 上一批没发完的余量优先发；令牌耗尽后 cursor 回到真实 next_url
+    carry = None
+    if cursor_main.startswith(_PREVIEW_CARRY_PREFIX):
+        carry = _carry_take(cursor_main[len(_PREVIEW_CARRY_PREFIX):])
+        if carry is not None:
+            cursor_main = carry.get("next_main") or ""
+            cursor_manga = carry.get("next_manga") or ""
+            is_cursor = bool(cursor_main or cursor_manga)
+        else:
+            # 服务重启或令牌过期：别拿 "carry:xxx" 当 URL 去打，从头开始
+            cursor_main = ""
+            cursor_manga = ""
+            is_cursor = False
+            warnings.append("上一批剩余候选已过期（服务可能重启过），已从第一页重新开始")
 
     word = " ".join(tags)
     raw_illusts = []
@@ -1328,22 +1376,27 @@ def preview_by_tag(client, payload, budget, warnings):
         return collected_next
 
     # cursor 表示「下一批」：只从上一批的 next_url 继续一页，避免重复和变慢。
-    page_limit = 1 if is_cursor else pages
-    if is_cursor:
-        next_url = collect_search(word, 1, page_url=cursor_main or None) if cursor_main else ""
+    if carry is not None:
+        # 余量已经在手上，这一批不用再打 API
+        next_url = cursor_main
+        next_manga = cursor_manga
     else:
-        next_url = collect_search(word, page_limit)
-    next_manga = ""
-
-    # 漫画模式额外搜索「标签 + 漫画」：第一批补搜，翻页时继续漫画搜索的 cursor。
-    if work_type == "manga":
+        page_limit = 1 if is_cursor else pages
         if is_cursor:
-            next_manga = (
-                collect_search(word + " 漫画", 1, page_url=cursor_manga or None)
-                if cursor_manga else ""
-            ) or ""
+            next_url = collect_search(word, 1, page_url=cursor_main or None) if cursor_main else ""
         else:
-            next_manga = collect_search(word + " 漫画", min(2, pages)) or ""
+            next_url = collect_search(word, page_limit)
+        next_manga = ""
+
+        # 漫画模式额外搜索「标签 + 漫画」：第一批补搜，翻页时继续漫画搜索的 cursor。
+        if work_type == "manga":
+            if is_cursor:
+                next_manga = (
+                    collect_search(word + " 漫画", 1, page_url=cursor_manga or None)
+                    if cursor_manga else ""
+                ) or ""
+            else:
+                next_manga = collect_search(word + " 漫画", min(2, pages)) or ""
 
     # 去重（同一作品可能重复出现）
     unique = []
@@ -1377,16 +1430,29 @@ def preview_by_tag(client, payload, budget, warnings):
         items.append(item)
 
     items.sort(key=lambda x: (-x["score"], -x["bookmarks"]))
+    # 余量先发：上一批没排进 limit 的候选接着排，不再被 next_url 甩在后面
+    if carry is not None:
+        items = list(carry.get("items") or []) + items
+    surplus = items[limit:]
     items = items[:limit]
 
     if work_type == "manga":
         cursor_out = {"main": next_url or "", "manga": next_manga or ""}
         if not cursor_out["main"] and not cursor_out["manga"]:
             cursor_out = ""
-        exhausted = not bool(cursor_out)
     else:
         cursor_out = next_url or ""
-        exhausted = not bool(cursor_out)
+    if surplus:
+        # 还有没发完的候选：把真实 cursor 一起存进去，余量发完再回到它
+        token = _carry_put({
+            "items": surplus,
+            "next_main": next_url or "",
+            "next_manga": next_manga or "",
+        })
+        cursor_out = (_PREVIEW_CARRY_PREFIX + token) if work_type != "manga" else {
+            "main": _PREVIEW_CARRY_PREFIX + token, "manga": ""
+        }
+    exhausted = not bool(cursor_out)
 
     return {
         "mode": "tag",
@@ -2733,7 +2799,12 @@ class ScanJob:
             return
         if not is_ai_work(illust):
             return
-        if not passes_filters(illust, bool(self.config.get("r18")), "all", int(self.config.get("min_bookmarks") or 0)):
+        if not passes_filters(
+            illust,
+            bool(self.config.get("r18")),
+            str(self.config.get("work_type") or "all"),
+            int(self.config.get("min_bookmarks") or 0),
+        ):
             return
         self._pool_ids.add(work_id)
         self._pool.append(illust)
@@ -2745,7 +2816,7 @@ class ScanJob:
             seed_ids = list(self.config.get("ids") or [])[:10]
             crawl_config = {
                 "r18": bool(self.config.get("r18")),
-                "work_type": "all",
+                "work_type": str(self.config.get("work_type") or "all"),
                 "min_bookmarks": int(self.config.get("min_bookmarks") or 0),
                 "batch_size": self.batch_size,
                 "skip_existing": False,
@@ -3251,11 +3322,16 @@ def normalize_scan_config(payload):
         max_disk_gb = max(0.0, float(payload.get("max_disk_gb", STATE.settings.get("scan_max_disk_gb", 0))))
     except (TypeError, ValueError):
         max_disk_gb = float(STATE.settings.get("scan_max_disk_gb") or 0)
+    # 作品类型：和预览用同一个校验，别让"漫画"在现场被静默改成"全部"
+    work_type = str(payload.get("work_type") or "all").lower()
+    if work_type not in ("all", "manga", "illust"):
+        work_type = "all"
     return {
         "mode": mode,
         "tags": tags[:10],
         "ids": ids,
         "r18": _bool(payload.get("r18"), False),
+        "work_type": work_type,
         "min_bookmarks": max(0, _int(payload.get("min_bookmarks"), 0)),
         "seed_tag_limit": _clamp_int(payload.get("seed_tag_limit"), 1, 12, 6),
         "include_related": _bool(payload.get("include_related"), True),
@@ -4008,7 +4084,7 @@ def api_lookup(payload):
         try:
             detail = STATE.client.illust_detail(work_id, budget=budget)
         except PixivError as exc:
-            errors.append({"id": work_id, "error": exc.message})
+            errors.append({"id": work_id, "message": exc.message})
             continue
         items.append(build_item(detail, [], 1.0, downloaded_ids))
     return {"ok": True, "items": items, "errors": errors}
@@ -4049,6 +4125,14 @@ def api_download(payload):
     prune_jobs()
     safe_print(f"[任务] 创建下载任务 {job_id}，作品 {len(works)} 个，并发 {concurrency}", flush=True)
     return {"ok": True, "job_id": job_id}
+
+
+def api_job_active():
+    """正在运行的下载任务。刷新页面后靠它把进度条/日志/取消按钮接回来。"""
+    job = STATE.active_job
+    if job is None or not job.is_running():
+        return {"ok": True, "job_id": None, "job": None}
+    return {"ok": True, "job_id": job.id, "job": job.snapshot()}
 
 
 def api_job_snapshot(job_id):
@@ -4763,6 +4847,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/scan/active":
             self._send_json(api_scan_active())
+            return
+        if path == "/api/jobs/active":
+            self._send_json(api_job_active())
             return
         if path == "/api/scan/history":
             self._send_json(api_scan_history())

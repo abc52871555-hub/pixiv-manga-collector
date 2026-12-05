@@ -207,6 +207,8 @@
   const WORK_TYPES = new Set(['manga', 'illust', 'all']);
   const SORTS = new Set(['date', 'popular']);
   const SAVED_KEY = 'pixiv-collector-saved-searches';
+  // 与后端 api_download 的上限保持一致
+  const DOWNLOAD_LIMIT = 500;
   const GENERIC_TAGS = new Set([
     'イラスト', 'オリジナル', '漫画', 'マンガ', '插画', '原创', '原创插画',
     'r-18', 'r18', 'r-18g', 'r18g', '女の子', '男の子', '女の子一人', '男の子一人',
@@ -233,6 +235,7 @@
       limit: 60,
       loading: false,
       pending: false,
+    pendingReset: false,
       viewer: null,
       page: 0,
       timer: null,
@@ -277,6 +280,7 @@
       timer: null,
     },
     seedCache: new Map(),
+    seedErrors: new Map(),
     seedTimer: null,
     seedError: '',
     seedFetchSeq: 0,
@@ -521,7 +525,7 @@
     els.concurrencyOut.textContent = els.concurrencyInput.value;
   }
 
-  async function api(path, options = {}) {
+  async function api(path, options = {}, retried = false) {
     const init = { method: 'GET', headers: {}, ...options };
     if (state.apiToken) init.headers['X-API-Token'] = state.apiToken;
     if (init.body && typeof init.body !== 'string') {
@@ -540,7 +544,19 @@
       throw new Error(`服务返回了非 JSON 内容（HTTP ${res.status}）`);
     }
     if (!res.ok || data.ok === false) {
-      throw new Error(data.error || `请求失败（HTTP ${res.status}）`);
+      const message = data.error || `请求失败（HTTP ${res.status}）`;
+      // 服务重启后 api_token 会重新生成，页面手里的那把就作废了。
+      // 重新取一次引导信息再重试，别让用户面对"图能看、点什么都失败"。
+      if (!retried && res.status === 403 && String(message).includes('API Token')) {
+        try {
+          const cfg = await fetch('/api/config').then((r) => r.json());
+          if (cfg && cfg.api_token) {
+            state.apiToken = cfg.api_token;
+            return api(path, options, true);
+          }
+        } catch (err) { /* 取不到就按原错误抛 */ }
+      }
+      throw new Error(message);
     }
     return data;
   }
@@ -943,7 +959,9 @@
       title.textContent = `${session.started_at || session.session} · 命中 ${stats.hits || 0} / 下载 ${stats.downloaded || 0}`;
       const sub = document.createElement('span');
       sub.className = 'history-session-sub';
-      sub.textContent = `${session.session} · ${session.mode === 'similar' ? '按作品找相似' : '按标签搜索'} · 每批 ${session.batch_size || '?'} 个 · ${session.state || ''}`;
+      const modeLabel = session.mode === 'similar' ? '按作品找相似'
+        : session.mode === 'related' ? '按相关推荐' : '按标签搜索';
+      sub.textContent = `${session.session} · ${modeLabel} · 每批 ${session.batch_size || '?'} 个 · ${session.state || ''}`;
       meta.append(title, sub);
       const actions = document.createElement('div');
       actions.className = 'key-dialog-actions';
@@ -989,6 +1007,8 @@
   async function loadHistoryHits(reset) {
     const session = state.history.session;
     if (!session) return;
+    // 切会话时旧请求可能后到；用序号把过期响应丢掉，别把 A 的命中画到 B 名下
+    const seq = (state.history.seq = Number(state.history.seq || 0) + 1);
     if (reset) {
       state.history.offset = 0;
       state.history.items = [];
@@ -1006,6 +1026,7 @@
     els.historyMore.disabled = true;
     try {
       const data = await api(`/api/scan/history/${encodeURIComponent(session)}/hits?${params.toString()}`);
+      if (seq !== state.history.seq) return;
       state.history.total = data.total || 0;
       const items = data.items || [];
       state.history.items = reset ? items : state.history.items.concat(items);
@@ -1256,7 +1277,10 @@
 
   async function loadLibrary(reset = false, force = false) {
     if (state.library.loading) {
+      // 记住"这次是续页还是重置"：只存一个布尔的话，点「加载更多」会被当成重置，
+      // 已加载的几页和勾选都会没掉
       state.library.pending = true;
+      state.library.pendingReset = Boolean(reset);
       return;
     }
     state.library.loading = true;
@@ -1279,6 +1303,7 @@
       }
       state.library.total = Number(data.total) || 0;
       state.library.offset = state.library.items.length;
+      state.library.facets = data.facets || {};
       renderLibraryFacets(data.facets || {});
       renderLibrary();
     } catch (err) {
@@ -1287,8 +1312,10 @@
       state.library.loading = false;
       els.libMore.disabled = false;
       if (state.library.pending) {
+        const wasReset = state.library.pendingReset;
         state.library.pending = false;
-        loadLibrary(true);
+        state.library.pendingReset = false;
+        loadLibrary(wasReset);
       }
     }
   }
@@ -1296,15 +1323,27 @@
   function renderLibrary() {
     const items = state.library.items;
     const total = state.library.total;
-    const hits = items.filter((item) => item.hit).length;
-    const downloaded = items.filter((item) => item.source === 'download').length;
-    const scanned = items.filter((item) => item.source === 'scan').length;
+    // facets 是全量聚合，items 只是当前已加载的那一页。
+    // 之前用 items 统计却和"共 N 个作品"并排显示，首屏会把 3 个命中当成全库命中。
+    const facets = state.library.facets || {};
+    const sources = facets.sources || {};
+    const fromFacets = Object.keys(sources).length > 0;
+    const hits = fromFacets
+      ? Number((facets.hit || {}).yes) || 0
+      : items.filter((item) => item.hit).length;
+    const downloaded = fromFacets
+      ? Number(sources.download) || 0
+      : items.filter((item) => item.source === 'download').length;
+    const scanned = fromFacets
+      ? Number(sources.scan) || 0
+      : items.filter((item) => item.source === 'scan').length;
     const bytes = items.reduce((sum, item) => sum + (Number(item.bytes) || 0), 0);
     els.libSummary.textContent = total
       ? `共 ${total} 个作品 · 已加载 ${items.length} 个`
       : '没有找到作品';
-    els.libStats.textContent = items.length
-      ? `命中 ${hits} · 普通下载 ${downloaded} · 扫描 ${scanned} · 合计 ${humanBytes(bytes)}`
+    els.libStats.textContent = (total || items.length)
+      ? `命中 ${hits} · 普通下载 ${downloaded} · 扫描 ${scanned}` +
+        (items.length ? ` · 已加载 ${humanBytes(bytes)}` : '')
       : '';
     els.libGroups.textContent = '';
 
@@ -2302,7 +2341,11 @@
       const data = await api('/api/lookup', { method: 'POST', body: { ids: missing } });
       if (seq !== state.seedFetchSeq) return;
       (data.items || []).forEach((item) => state.seedCache.set(item.id, item));
-      (data.errors || []).forEach((err) => state.seedCache.set(err.id, null));
+      (data.errors || []).forEach((err) => {
+        state.seedCache.set(err.id, null);
+        // 后端会说清是"作品已删除"还是"R-18 未开启"或接口报错，别只显示"读取失败"
+        if (err.message) state.seedErrors.set(err.id, err.message);
+      });
       state.seedError = '';
     } catch (err) {
       if (seq !== state.seedFetchSeq) return;
@@ -2345,7 +2388,10 @@
         node = document.createElement('div');
         node.className = `seed-thumb ${cached === null ? 'is-error' : 'is-loading'}`;
         node.textContent = cached === null ? '读取失败' : '…';
-        node.title = cached === null ? `作品 ${id} 读取失败` : `作品 ${id} 读取中`;
+        const reason = state.seedErrors.get(id);
+        node.title = cached === null
+          ? `作品 ${id} 读取失败${reason ? `：${reason}` : ''}`
+          : `作品 ${id} 读取中`;
       }
       els.seedGrid.appendChild(node);
     });
@@ -3008,6 +3054,13 @@
       showToast('还没有勾选作品', 'error');
       return;
     }
+    // 每批最多 100，「下一批」是追加且默认全选，连点几次就过 500 了。
+    // 后端会 400，这里提前拦住并说清楚，别让人等到最后一刻才看到一句 toast。
+    if (pickedItems.length > DOWNLOAD_LIMIT) {
+      showToast(`一次最多下载 ${DOWNLOAD_LIMIT} 个作品，当前已选 ${pickedItems.length} 个`, 'error');
+      setScanState(`已选 ${pickedItems.length} 个，超过单次上限 ${DOWNLOAD_LIMIT} 个`, 'error');
+      return;
+    }
     els.downloadBtn.disabled = true;
     setScanState(`准备下载 ${pickedItems.length} 个作品…`);
     try {
@@ -3307,6 +3360,7 @@
       tags: payload.tags,
       ids: payload.ids,
       r18: payload.r18,
+      work_type: payload.work_type,
       min_bookmarks: payload.min_bookmarks,
       seed_tag_limit: payload.seed_tag_limit,
       include_related: payload.include_related,
@@ -3440,6 +3494,7 @@
     if (!scanId) return;
     try {
       const data = await api(`/api/scan/${encodeURIComponent(scanId)}`);
+      state.scan.pollFailures = 0;
       const scan = data.scan;
       applyScanSnapshot(scan);
       if (scan && scan.state === 'running') {
@@ -3448,9 +3503,18 @@
         finishAiScan(scan);
       }
     } catch (err) {
+      // 一次网络抖动就把整个扫描视图丢掉太狠：后端还在跑，界面上却什么都没有，
+      // 再开开关还会被 409 拒绝。跟下载轮询一样容忍几次连续失败。
+      state.scan.pollFailures = Number(state.scan.pollFailures || 0) + 1;
+      if (state.scan.pollFailures < 4) {
+        setScanStatus(`读取扫描状态失败，正在重试（${state.scan.pollFailures}/4）：${err.message}`);
+        startScanPolling();
+        return;
+      }
       clearTimeout(state.scan.timer);
       state.scan.id = null;
       state.scan.view = false;
+      state.scan.pollFailures = 0;
       els.aiScanToggle.checked = false;
       setScanStatus(`读取扫描状态失败：${err.message}`, 'error');
       showToast(err.message, 'error');
@@ -3789,6 +3853,28 @@
     }
   }
 
+  async function adoptActiveJob() {
+    try {
+      const data = await api('/api/jobs/active');
+      const job = data.job;
+      if (!job || job.state !== 'running') return;
+      state.jobId = data.job_id || job.session_id || job.id;
+      els.dock.dataset.state = 'running';
+      els.openOutputBtn.hidden = true;
+      els.cancelBtn.hidden = false;
+      els.retryFailedBtn.hidden = true;
+      els.sparkNote.hidden = true;
+      els.logWrap.hidden = false;
+      state.sparkPoints = [];
+      resetProgress(Number(job.total_works) || 0);
+      applyJob(job);
+      pollJob();
+      showToast('已恢复正在运行的下载任务');
+    } catch {
+      /* 旧后端没有该接口时忽略 */
+    }
+  }
+
   /* ── 速度曲线 ───────────────────────────────────── */
 
   function drawSpark(points, currentBps = 0) {
@@ -3977,7 +4063,10 @@
     });
     window.addEventListener('scroll', closeCardMenu, true);
     els.scanBatchSelect.addEventListener('change', () => {
-      if (state.settings) state.settings.scan_batch_size = Number(els.scanBatchSelect.value);
+      const size = Number(els.scanBatchSelect.value);
+      if (state.settings) state.settings.scan_batch_size = size;
+      // 以前只改内存里的设置，刷新就回到旧值：顺手落盘
+      api('/api/settings', { method: 'POST', body: { scan_batch_size: size } }).catch(() => {});
     });
     els.keyDialogClose.addEventListener('click', closeExtractDialog);
     els.extractOpenBtn.addEventListener('click', openPixivLogin);
@@ -4071,6 +4160,7 @@
     }
 
     await adoptActiveScan();
+    await adoptActiveJob();
   }
 
   document.addEventListener('DOMContentLoaded', init);
