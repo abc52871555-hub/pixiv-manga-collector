@@ -35,6 +35,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -108,6 +109,9 @@ THUMB_ALLOWED_HOSTS = {"i.pximg.net", "i-cf.pximg.net"}
 
 # 预览阶段 API 调用上限（防止网络异常时卡死）
 MAX_PREVIEW_CALLS = 40
+
+# 单次请求体上限：本地接口最大的请求是批量 ID，8 MB 已经非常宽裕
+MAX_REQUEST_BODY = 8 * 1024 * 1024
 
 # 通用标签黑名单（相似模式抽取种子标签时过滤）
 GENERIC_TAGS = {
@@ -588,7 +592,15 @@ class PixivClient:
         message = _extract_error(resp)
         if resp.status_code in (429, 500, 502, 503, 504):
             raise PixivError(f"Pixiv 登录接口暂时不可用（HTTP {resp.status_code}）：{message}", 502)
-        raise PixivError(f"登录失败：{message or f'HTTP {resp.status_code}'}", 401)
+        if resp.status_code in (400, 401):
+            # invalid_grant：这个 refresh_token 确实不能用
+            raise PixivError(f"登录失败：{message or 'refresh_token 无效或已失效'}", 401)
+        # 403 是 Pixiv 端拒绝（账号受限、风控、代理被拒），伪装成 401 只会让用户
+        # 反复去换 token，而换多少个都没用
+        raise PixivError(
+            f"登录被拒绝（HTTP {resp.status_code}）：{message or 'Pixiv 未说明原因'}",
+            403 if resp.status_code == 403 else 502,
+        )
 
     def login(self, refresh_token=None):
         """强制使用给定 token（或当前 token）刷新登录。
@@ -618,6 +630,34 @@ class PixivClient:
 
     # -- 业务请求 ----------------------------------------------------------
 
+    # 只有这些异常重试才有意义：SSL、URL 拼错、重定向死循环重试也还是失败，
+    # 白等 3 轮退避再报错，还会把底层 SSL 原文透给前端。
+    RETRYABLE_ERRORS = (
+        requests.ConnectionError,
+        requests.Timeout,
+        requests.exceptions.ChunkedEncodingError,
+    )
+    # 服务端要求等待超过这个秒数就别重试了，直接把 429 抛给上层排队
+    MAX_RETRY_WAIT = 60.0
+
+    @classmethod
+    def _retry_delay(cls, resp, attempt):
+        """本次重试前该等多久（秒）；返回 None 表示别重试了。"""
+        base = 0.8 * (2 ** attempt)
+        raw = (resp.headers.get("Retry-After") or "").strip() if resp is not None else ""
+        if not raw:
+            return base
+        try:
+            wait = float(raw)
+        except ValueError:
+            return base
+        if wait <= 0:
+            return base
+        if wait > cls.MAX_RETRY_WAIT:
+            return None
+        # 服务端给的时长可能有抖动，取两者的较大值更保守
+        return max(wait, base)
+
     def api_get(self, url, params=None, budget=None, timeout=30):
         """带限速 / 重试 / 自动续期的 GET，返回解析后的 JSON。"""
         if budget is not None:
@@ -626,17 +666,20 @@ class PixivClient:
             url = API_BASE + str(url)
 
         last_error = ""
+        refreshed = False  # 本次调用是否已因 401 刷新过 token
         for attempt in range(4):  # 首次 + 最多 3 次重试
             self.ensure_token()
             self._throttle()
             try:
                 resp = self.session.get(url, params=params, headers=self._api_headers(), timeout=timeout)
-            except requests.RequestException as exc:
+            except self.RETRYABLE_ERRORS as exc:
                 last_error = f"网络错误：{exc}"
                 if attempt < 3:
                     time.sleep(0.8 * (2 ** attempt))
                     continue
                 raise PixivError(last_error, 502) from exc
+            except requests.RequestException as exc:
+                raise PixivError(f"请求无法完成：{exc}", 502) from exc
 
             if resp.status_code == 200:
                 try:
@@ -644,8 +687,11 @@ class PixivClient:
                 except ValueError as exc:
                     raise PixivError("接口返回了非 JSON 内容", 502) from exc
 
-            if resp.status_code == 401 and attempt == 0:
-                # token 提前失效：清空后强制刷新再试一次
+            if resp.status_code == 401 and not refreshed:
+                # token 提前失效：清空后强制刷新再试一次。
+                # 用"本次是否已刷新"而不是 attempt == 0 —— 前面若先撞上一次网络错误，
+                # attempt 已经变成 1，按序号判断就再也不会续期了。
+                refreshed = True
                 with self._lock:
                     self.access_token = ""
                 continue
@@ -653,7 +699,13 @@ class PixivClient:
             message = _extract_error(resp)
             last_error = f"HTTP {resp.status_code}：{message}"
             if resp.status_code in (429, 500, 502, 503, 504) and attempt < 3:
-                time.sleep(0.8 * (2 ** attempt))
+                wait = self._retry_delay(resp, attempt)
+                if wait is None:
+                    raise PixivError(
+                        f"{last_error}（服务端要求等待超过 {int(self.MAX_RETRY_WAIT)} 秒，已放弃重试）",
+                        resp.status_code,
+                    )
+                time.sleep(wait)
                 continue
             raise PixivError(last_error, resp.status_code if resp.status_code >= 400 else 502)
 
@@ -2997,13 +3049,35 @@ class ScanJob:
 
     @staticmethod
     def _atomic_write_text(path, text):
-        tmp = path + ".tmp"
+        """原子写文本：成功返回 True，失败打警告并返回 False（别假装写成功了）。
+
+        临时文件名必须唯一：主任务和重试任务、或两个扫描同时写同一路径时，
+        固定用 ``path + ".tmp"`` 会互相截断，最后落盘的内容可能是另一份。
+        """
+        directory = os.path.dirname(os.path.abspath(path)) or "."
         try:
-            with open(tmp, "w", encoding="utf-8") as handle:
-                handle.write(text)
-            os.replace(tmp, path)
-        except OSError:
-            _silent_remove(tmp)
+            os.makedirs(directory, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(prefix=".tmp-", suffix=".json", dir=directory)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    handle.write(text)
+                # Windows 上两个线程同时 replace 到同一路径，会有一方短暂拿到
+                # "拒绝访问"；重试几次就过去了，不必把这个抖动报给用户
+                last_error = None
+                for _ in range(5):
+                    try:
+                        os.replace(tmp, path)
+                        return True
+                    except PermissionError as exc:
+                        last_error = exc
+                        time.sleep(0.02)
+                raise last_error
+            except OSError:
+                _silent_remove(tmp)
+                raise
+        except OSError as exc:
+            safe_print(f"[警告] 写入失败 {path}：{exc}", flush=True)
+            return False
 
     def _write_report(self):
         if not self.session_dir:
@@ -4046,6 +4120,10 @@ _library_thumbs = OrderedDict()
 _library_thumb_bytes = 0
 LIBRARY_THUMB_MAX_ITEMS = 120
 LIBRARY_THUMB_MAX_BYTES = 60 * 1024 * 1024
+# 没有 Pillow 时"缩略图"只能是原图，超过这个大小就拒绝，避免整库原图出站
+LIBRARY_THUMB_FALLBACK_MAX = 4 * 1024 * 1024
+# 单张原图的读取上限（一次 read() 全进内存）
+LIBRARY_FILE_MAX = 64 * 1024 * 1024
 
 
 def _library_tags(value):
@@ -4313,8 +4391,10 @@ def _resolve_library_path(rel_path):
     rel_path = str(rel_path or "").replace("\\", "/").strip()
     if not rel_path or rel_path.startswith("/") or ".." in rel_path.split("/"):
         raise PixivError("非法的文件路径", 400)
-    root = os.path.abspath(STATE.output_dir)
-    target = os.path.abspath(os.path.join(root, rel_path))
+    # realpath 而不是 abspath：abspath 只做字符串规范化，不跟随符号链接/junction，
+    # output 下任何一个指向根外的链接都能让前缀检查失效
+    root = os.path.realpath(STATE.output_dir)
+    target = os.path.realpath(os.path.join(root, rel_path))
     if not (target == root or target.lower().startswith(root.lower() + os.sep)):
         raise PixivError("非法的文件路径", 400)
     if not os.path.isfile(target):
@@ -4322,6 +4402,23 @@ def _resolve_library_path(rel_path):
     if os.path.splitext(target)[1].lower() not in LIBRARY_IMAGE_EXTS:
         raise PixivError("只允许读取图片文件", 400)
     return target
+
+
+def _thumb_fallback(target):
+    """没有 Pillow（或图片解不开）时的退路：原图当缩略图返回，但要设上限。
+
+    图库一屏几十张，没上限的话一次浏览就是几十次整文件读取 + 几十 MB 出站，
+    还会把缩略图缓存预算瞬间挤爆，下一次请求又得重新读盘。
+    """
+    size = os.path.getsize(target)
+    if size > LIBRARY_THUMB_FALLBACK_MAX:
+        raise PixivError(
+            f"图片 {format_bytes(size)} 过大且未安装 Pillow，无法生成缩略图"
+            "（pip install pillow 后重试）",
+            413,
+        )
+    with open(target, "rb") as handle:
+        return handle.read(), MIME_TYPES.get(os.path.splitext(target)[1].lower(), "image/jpeg")
 
 
 def _library_thumb(target):
@@ -4334,8 +4431,7 @@ def _library_thumb(target):
     try:
         from PIL import Image  # noqa: PLC0415 - 可选依赖
     except Exception:  # noqa: BLE001
-        with open(target, "rb") as handle:
-            return handle.read(), MIME_TYPES.get(os.path.splitext(target)[1].lower(), "image/jpeg")
+        return _thumb_fallback(target)
     try:
         with Image.open(target) as image:
             image.seek(0)
@@ -4351,8 +4447,7 @@ def _library_thumb(target):
             image.save(output, format="JPEG", quality=84, optimize=True)
             data = output.getvalue()
     except Exception:  # noqa: BLE001
-        with open(target, "rb") as handle:
-            return handle.read(), MIME_TYPES.get(os.path.splitext(target)[1].lower(), "image/jpeg")
+        return _thumb_fallback(target)
     content_type = "image/jpeg"
     with _library_thumb_lock:
         global _library_thumb_bytes
@@ -4372,6 +4467,9 @@ def api_library_file(rel_path, thumb=False):
     if thumb:
         data, content_type = _library_thumb(target)
         return data, content_type
+    size = os.path.getsize(target)
+    if size > LIBRARY_FILE_MAX:
+        raise PixivError(f"图片 {format_bytes(size)} 超过单文件读取上限", 413)
     ext = os.path.splitext(target)[1].lower()
     content_type = MIME_TYPES.get(ext) or mimetypes.guess_type(target)[0] or "application/octet-stream"
     with open(target, "rb") as handle:
@@ -4382,8 +4480,8 @@ def _resolve_library_work_dir(rel_path):
     rel_path = str(rel_path or "").replace("\\", "/").strip("/")
     if not rel_path or ".." in rel_path.split("/"):
         raise PixivError("非法的作品目录", 400)
-    root = os.path.abspath(STATE.output_dir)
-    target = os.path.abspath(os.path.join(root, rel_path))
+    root = os.path.realpath(STATE.output_dir)
+    target = os.path.realpath(os.path.join(root, rel_path))
     if not target.lower().startswith(root.lower() + os.sep):
         raise PixivError("非法的作品目录", 400)
     if not os.path.isdir(target):
@@ -4485,6 +4583,8 @@ def map_pixiv_status(exc):
 class Handler(BaseHTTPRequestHandler):
     server_version = f"PixivCollector/{APP_VERSION}"
     protocol_version = "HTTP/1.1"
+    # 没有这个超时，只发半行请求的连接会永久占住一个工作线程
+    timeout = 30
 
     # -- 基础响应 ----------------------------------------------------------
 
@@ -4544,12 +4644,26 @@ class Handler(BaseHTTPRequestHandler):
             pass
 
     def _read_json(self):
-        length = _int(self.headers.get("Content-Length"), 0)
+        raw_length = (self.headers.get("Content-Length") or "").strip()
+        if not raw_length:
+            return {}
+        try:
+            length = int(raw_length)
+        except ValueError:
+            # 长度说不清就别猜，直接断连接
+            self.close_connection = True
+            raise ApiError(400, "Content-Length 非法") from None
         if length <= 0:
             return {}
-        if length > 8 * 1024 * 1024:
+        if length > MAX_REQUEST_BODY:
+            # 一个字节都没读就报错，请求体会留在 socket 里被当成下一条请求解析。
+            # 直接放弃这条连接，比让 keep-alive 协议错位干净。
+            self.close_connection = True
             raise ApiError(413, "请求体过大")
         raw = self.rfile.read(length)
+        if len(raw) < length:
+            self.close_connection = True
+            raise ApiError(400, "请求体不完整")
         try:
             data = json.loads(raw.decode("utf-8"))
         except (ValueError, UnicodeDecodeError) as exc:
