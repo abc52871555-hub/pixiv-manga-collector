@@ -79,6 +79,9 @@
     tabTag: $('#tabTag'),
     tabSimilar: $('#tabSimilar'),
     tabRelated: $('#tabRelated'),
+    tabAuthor: $('#tabAuthor'),
+    panelAuthor: $('#panelAuthor'),
+    authorInput: $('#authorInput'),
     similarTagOptions: $('#similarTagOptions'),
     relatedOptions: $('#relatedOptions'),
     relatedBatch: $('#relatedBatch'),
@@ -331,7 +334,7 @@
       els.relatedBatch.value = String(saved.relatedBatch);
     }
     if (Array.isArray(saved.tags)) state.tags = saved.tags.filter((t) => typeof t === 'string').slice(0, 20);
-    if (typeof saved.mode === 'string' && (saved.mode === 'tag' || saved.mode === 'similar' || saved.mode === 'related')) setMode(saved.mode, false);
+    if (typeof saved.mode === 'string' && (saved.mode === 'tag' || saved.mode === 'similar' || saved.mode === 'related' || saved.mode === 'user')) setMode(saved.mode, false);
     renderTags();
     syncConcurrency();
   }
@@ -1980,18 +1983,22 @@
   /* ── 方向切换 ───────────────────────────────────── */
 
   function setMode(mode, persist = true) {
-    if (mode !== 'tag' && mode !== 'similar' && mode !== 'related') return;
+    if (mode !== 'tag' && mode !== 'similar' && mode !== 'related' && mode !== 'user') return;
     state.mode = mode;
     const isTag = mode === 'tag';
     const isRelated = mode === 'related';
+    const isUser = mode === 'user';
     els.tabTag.classList.toggle('is-active', isTag);
     els.tabSimilar.classList.toggle('is-active', mode === 'similar');
     els.tabRelated.classList.toggle('is-active', isRelated);
+    els.tabAuthor.classList.toggle('is-active', isUser);
     els.tabTag.setAttribute('aria-selected', String(isTag));
     els.tabSimilar.setAttribute('aria-selected', String(mode === 'similar'));
     els.tabRelated.setAttribute('aria-selected', String(isRelated));
+    els.tabAuthor.setAttribute('aria-selected', String(isUser));
     els.panelTag.hidden = !isTag;
-    els.panelSimilar.hidden = isTag;
+    els.panelSimilar.hidden = !(mode === 'similar' || isRelated);
+    els.panelAuthor.hidden = !isUser;
     els.similarTagOptions.hidden = isRelated;
     els.relatedOptions.hidden = !isRelated;
     els.scanBtn.hidden = isRelated;
@@ -2007,15 +2014,21 @@
       els.seedNote.textContent = '';
     }
     updateCardHints();
-    if (isTag) renderSeedPreview();
-    else scheduleSeedPreview();
+    if (isUser) {
+      els.seedNote.hidden = true;
+      els.seedNote.textContent = '';
+    } else if (isTag) {
+      renderSeedPreview();
+    } else {
+      scheduleSeedPreview();
+    }
     updateSaveButton();
     if (persist) saveSettings();
   }
 
   function bindTabs() {
-    const tabs = [els.tabTag, els.tabSimilar, els.tabRelated];
-    const modes = ['tag', 'similar', 'related'];
+    const tabs = [els.tabTag, els.tabSimilar, els.tabRelated, els.tabAuthor];
+    const modes = ['tag', 'similar', 'related', 'user'];
     tabs.forEach((tab, index) => {
       tab.addEventListener('click', () => setMode(modes[index]));
       tab.addEventListener('keydown', (ev) => {
@@ -2538,17 +2551,25 @@
 
   /* ── 扫描 ───────────────────────────────────────── */
 
+  function authorIdFromInput() {
+    const raw = (els.authorInput && els.authorInput.value ? els.authorInput.value : '').trim();
+    const match = raw.match(/(\d{3,12})/);
+    return match ? Number(match[1]) : 0;
+  }
+
   function currentPreviewPayload() {
+    const isUser = state.mode === 'user';
     return {
       mode: state.mode,
       tags: state.mode === 'tag' ? state.tags : [],
       ids: (state.mode === 'similar' || state.mode === 'related') ? state.ids : [],
+      user_id: isUser ? authorIdFromInput() : 0,
       r18: els.r18Toggle.checked,
       work_type: getWorkType(),
       sort: els.sortSelect.value,
       limit: Number(els.limitSelect.value),
       min_bookmarks: Math.max(0, Number(els.bookmarkInput.value) || 0),
-      pages: 5,
+      pages: isUser ? 2 : 5,
       seed_tag_limit: Number(els.seedTagLimit.value),
       include_related: els.includeRelated.checked,
       skip_existing: els.skipExisting.checked,
@@ -2576,6 +2597,11 @@
       els.idInput.focus();
       return;
     }
+    if (state.mode === 'user' && !authorIdFromInput()) {
+      setScanState('请先填写作者 ID（数字），或粘贴作者主页链接。', 'error');
+      els.authorInput.focus();
+      return;
+    }
     if (state.scan.view) {
       state.scan.view = false;
       applyWorkspaceView();
@@ -2585,7 +2611,11 @@
     const oldLabel = els.scanBtn.innerHTML;
     els.scanBtn.textContent = '扫描中…';
     const started = performance.now();
-    setScanState(state.mode === 'similar' ? '正在提取画风标签并检索相似作品…' : '正在按标签检索作品…');
+    setScanState(
+      state.mode === 'similar' ? '正在提取画风标签并检索相似作品…'
+        : state.mode === 'user' ? '正在拉取该作者的作品…'
+          : '正在按标签检索作品…',
+    );
     try {
       const data = await api('/api/preview', { method: 'POST', body: currentPreviewPayload() });
       const items = Array.isArray(data.items) ? data.items : [];
@@ -2606,10 +2636,11 @@
 
   function updateNextButton() {
     const isTag = state.mode === 'tag';
-    const canNext = state.itemsMode === state.mode && (isTag
+    const isUser = state.mode === 'user';
+    const canNext = state.itemsMode === state.mode && (isTag || isUser
       ? Boolean(state.tagCursor) && state.items.length > 0
       : (state.mode === 'similar' || state.mode === 'related') && state.items.length > 0);
-    const exhausted = isTag ? !state.tagCursor : state.relatedExhausted;
+    const exhausted = (isTag || isUser) ? !state.tagCursor : state.relatedExhausted;
     [els.relatedNextBtn, els.relatedNextTop].forEach((button) => {
       if (!button) return;
       button.hidden = !canNext;
@@ -2690,7 +2721,7 @@
   }
 
   async function nextBatch() {
-    if (state.mode === 'tag') return nextTagBatch();
+    if (state.mode === 'tag' || state.mode === 'user') return nextTagBatch();
     if (state.mode === 'similar') return nextSimilarBatch();
     return nextRelatedBatch();
   }
@@ -2834,7 +2865,7 @@
     state.itemsMode = state.mode;
     state.picked = new Map();
     items.forEach((item) => state.picked.set(item.id, true));
-    state.tagCursor = state.mode === 'tag' ? (data.next_cursor || '') : '';
+    state.tagCursor = (state.mode === 'tag' || state.mode === 'user') ? (data.next_cursor || '') : '';
     if (state.mode === 'similar') {
       state.relatedSession = null;
       state.relatedExhausted = false;

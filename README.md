@@ -17,7 +17,9 @@
   - `.part` 断点续传；失败重试队列；已下载作品可跳过。
   - 下载限速（KB/s，所有并发合计生效，0 为不限）。
   - 动图（ugoira）作品自动下载打包 zip，装了 Pillow 时合成 gif。
-  - 按作者的预览接口：`POST /api/preview` 传 `{"mode": "user", "user_id": 123}`。
+  - 按作者：粘贴作者 ID 或主页链接，拉该作者的作品，「下一批」沿翻页继续；
+    同一功能也有接口 `POST /api/preview` 传 `{"mode": "user", "user_id": 123}`。
+    截图见 `docs/author-tab.png`。
 - **AI 元数据扫描**
   - 按当前方向持续收集 AI 作品，每批 5/10/20/30/50 个，下载后检查原图。
   - 识别 PNG 文本块、JPEG EXIF/XMP、ComfyUI workflow、NovelAI Comment JSON。
@@ -191,7 +193,7 @@ IFD 扇出），用来确认各项上限真的生效。
   （单边 8000 像素、总像素 1200 万以内才做，避免解出几百 MB 数据）。
 - 一键登录依赖 Windows WebView2 和 pywebview；不可用时仍可手动粘贴或导入。
 - 动图（ugoira）没装 Pillow 时只保留 zip 原包，不合成 gif。
-- 按作者目前只有后端接口，界面还没有「作者」标签页。
+- 按作者只能拉公开作品列表；私密、仅关注可见的作品不会出现。
 - 损坏的图片会带 `damaged: true` 返回，但解析器不会去修复文件。
 
 ## 隐私与免责声明

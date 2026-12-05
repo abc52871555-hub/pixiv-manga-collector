@@ -81,6 +81,7 @@
         <button class="tab is-active" id="tabTag" role="tab" aria-selected="true" aria-controls="panelTag" type="button">按标签搜索</button>
         <button class="tab" id="tabSimilar" role="tab" aria-selected="false" aria-controls="panelSimilar" type="button">按作品找相似</button>
         <button class="tab" id="tabRelated" role="tab" aria-selected="false" aria-controls="panelSimilar" type="button">相关推荐</button>
+        <button class="tab" id="tabAuthor" role="tab" aria-selected="false" aria-controls="panelAuthor" type="button">按作者</button>
       </div>
 
       <div class="tab-panel" id="panelTag" role="tabpanel" aria-labelledby="tabTag">
@@ -150,6 +151,18 @@
             </select>
           </label>
           <span class="hint">从种子相关推荐一层层往下，换批不重复</span>
+        </div>
+      </div>
+
+      <div class="tab-panel" id="panelAuthor" role="tabpanel" aria-labelledby="tabAuthor" hidden>
+        <div class="field">
+          <label for="authorInput">作者 ID 或主页链接</label>
+          <div class="input-row">
+            <input id="authorInput" type="text" autocomplete="off" spellcheck="false"
+                   placeholder="例如 123456 或 https://www.pixiv.net/users/123456">
+          </div>
+          <p class="field-note">拉取该作者的最新作品；「下一批」沿翻页继续，不会重复。
+            只会拿到公开作品，私密和仅关注可见的作品不会出现。</p>
         </div>
       </div>
     </section>
