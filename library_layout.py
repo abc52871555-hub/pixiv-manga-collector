@@ -111,7 +111,8 @@ def plan(root: str, target: str = WORKS_DIR_NAME) -> dict:
     for work_id, items in sorted(by_id.items()):
         if len(items) < 2:
             continue
-        ranked = sorted(items, key=lambda item: _rank(item, root))
+        # 按"最全"降序：page_files 多的当主目录，页数少的当待合并副本
+        ranked = sorted(items, key=lambda item: _rank(item, root), reverse=True)
         primary = ranked[0]
         extras = ranked[1:]
         groups.append({
@@ -122,6 +123,11 @@ def plan(root: str, target: str = WORKS_DIR_NAME) -> dict:
         })
 
     # 目标已存在同名目录：不是同一 id 就是异常，单独列出来
+    # 重复组的非主目录不能也搬过去 —— 它们和主目录同名，两个 move 会撞同一个目标。
+    # 这些副本留在原处，需要时用 --merge 把主目录缺的文件补过去。
+    extra_rels = {item["src_rel"] for group in groups for item in group["extras"]}
+    moves = [move for move in moves if move["src_rel"] not in extra_rels]
+
     conflicts = []
     for move in moves:
         dst_abs = os.path.join(root, move["dst_rel"].replace("/", os.sep))
@@ -149,8 +155,7 @@ def plan(root: str, target: str = WORKS_DIR_NAME) -> dict:
             "重复目录": sum(len(g["extras"]) for g in groups),
             "可合并文件": sum(len(e["extra_files"]) for g in groups for e in g["extras"]),
             "冲突": len(conflicts),
-        },
-    }
+        },    }
 
 
 def _rank(item: dict, root: str) -> tuple:
