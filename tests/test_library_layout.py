@@ -201,5 +201,73 @@ class LayoutTest(unittest.TestCase):
         self.assertEqual(record["dir"], "作品/1013_甲")
 
 
+class ParkAndRepairTest(LayoutTest):
+    """重复副本挪到一边、缺报告的会话重建。"""
+
+    def test_park_moves_duplicate_copy_aside(self):
+        self.make_session()
+        self.make_work("AI元数据扫描/20261101-101109_6f1a22/batch_001/2001_甲", 2001, 1)
+        self.make_work("AI元数据扫描/20261101-101109_6f1a22/batch_002/2001_甲", 2001, 4)
+        plan = library_layout.plan(self.root)
+        result = library_layout.park_duplicates(plan, self.root, dry_run=False)
+        self.assertEqual(result["parked"], 1)
+        parked = os.path.join(self.root, library_layout.DUPLICATE_DIR_NAME, "2001_甲")
+        self.assertTrue(os.path.isdir(parked))
+        self.assertEqual(result["errors"], [])
+
+    def test_park_does_not_overwrite_same_name(self):
+        self.make_session()
+        self.make_work("AI元数据扫描/20261101-101109_6f1a22/batch_001/2002_甲", 2002, 1)
+        self.make_work("AI元数据扫描/20261101-101109_6f1a22/batch_002/2002_甲", 2002, 2)
+        parked_dir = os.path.join(self.root, library_layout.DUPLICATE_DIR_NAME, "2002_甲")
+        os.makedirs(parked_dir, exist_ok=True)
+        plan = library_layout.plan(self.root)
+        library_layout.park_duplicates(plan, self.root, dry_run=False)
+        self.assertTrue(os.path.isdir(parked_dir))
+        self.assertTrue(os.path.isdir(parked_dir + "_2"))
+
+    def test_cleanup_keeps_session_directory(self):
+        """批次目录可以清，会话目录不能：那是历史记录的载体。"""
+        session = self.make_session("20261101-777777_keep")
+        batch = os.path.join(session, "batch_001")
+        os.makedirs(batch, exist_ok=True)
+        removed = library_layout._cleanup_empty(batch, self.root, stop_at=os.path.dirname(session))
+        self.assertEqual(removed, ["AI元数据扫描/20261101-777777_keep/batch_001"])
+        self.assertTrue(os.path.isdir(session), "会话目录被误删了")
+
+    def _write_origin(self, work_dir, session, batch):
+        path = os.path.join(work_dir, "info.json")
+        info = {}
+        if os.path.isfile(path):
+            with open(path, encoding="utf-8") as handle:
+                info = json.load(handle)
+        info["origin"] = {"source": "scan", "session": session, "batch": batch}
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(info, handle, ensure_ascii=False)
+
+    def test_repair_reports_rebuilds_missing_session(self):
+        session = self.make_session("20261101-999999_dead")
+        report_path = os.path.join(session, "report.json")
+        os.remove(report_path)
+        work = self.make_work("作品/2003_甲", 2003, 2)
+        self._write_origin(work, "20261101-999999_dead", "batch_003")
+
+        result = library_layout.repair_reports(self.root, dry_run=False)
+        self.assertEqual(result["created"], ["20261101-999999_dead"])
+        with open(report_path, encoding="utf-8") as handle:
+            data = json.load(handle)
+        self.assertTrue(data["synthesized"])
+        self.assertEqual([work["id"] for work in data["works"]], [2003])
+        self.assertEqual(data["works"][0]["batch"], "batch_003")
+
+    def test_repair_reports_skips_existing(self):
+        session = self.make_session("20261101-888888_live")
+        work = self.make_work("作品/2004_甲", 2004, 1)
+        self._write_origin(work, "20261101-888888_live", "batch_001")
+        result = library_layout.repair_reports(self.root, dry_run=False)
+        self.assertEqual(result["created"], [])
+        self.assertIn("20261101-888888_live", result["skipped"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

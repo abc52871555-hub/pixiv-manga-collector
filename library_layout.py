@@ -171,10 +171,12 @@ def _sync_references(root: str, mapping: dict, moved_dirs, dry_run: bool) -> int
 
 
 def _classify(rel: str) -> str:
-    """按相对路径判断来源：already / hit / scan / download。"""
+    """按相对路径判断来源：already / parked / hit / scan / download。"""
     parts = rel.split("/") if rel else []
     if not parts:
         return "download"
+    if parts[0] == DUPLICATE_DIR_NAME:
+        return "parked"
     if parts[0] == WORKS_DIR_NAME:
         return "already"
     if parts[0] != SCAN_DIR_NAME:
@@ -207,6 +209,10 @@ def plan(root: str, target: str = WORKS_DIR_NAME) -> dict:
         }
         if kind == "hit":
             skipped.append({**entry, "reason": "命中作品副本，保持原位"})
+            continue
+        if kind == "parked":
+            # 我们自己的归档目录：已经处理过的副本，别再参与规划和合并
+            skipped.append({**entry, "reason": "已归档的重复副本"})
             continue
         dst_rel = f"{target}/{entry['dir_name']}"
         if kind == "already":
@@ -261,8 +267,7 @@ def plan(root: str, target: str = WORKS_DIR_NAME) -> dict:
         "summary": {
             "待迁移": len(moves),
             "已在货架": len(already),
-            "不动": len(skipped),
-            "重复组": len(groups),
+            "不动": len(skipped),            "重复组": len(groups),
             "重复目录": sum(len(g["extras"]) for g in groups),
             "可合并文件": sum(len(e["extra_files"]) for g in groups for e in g["extras"]),
             "冲突": len(conflicts),
@@ -312,11 +317,17 @@ def _missing_files(extra: dict, primary: dict, root: str) -> List[str]:
 
 
 def _cleanup_empty(parent: str, root: str, stop_at: str = "") -> List[str]:
-    """删掉迁移后变空的 batch_ / session 目录，但不越过扫描根目录。"""
+    """删掉迁移后变空的 batch_ 目录，但不越过扫描根目录，也不动会话目录本身。
+
+    会话目录里可能已经没有作品了（都搬走了），但它是历史记录的载体；
+    连它一起删掉的话，会话会从历史里消失，只能靠 repair_reports 重建。
+    """
     removed = []
     guard = os.path.abspath(stop_at or root).rstrip(os.sep) + os.sep
     parent = os.path.abspath(parent)
     while (parent + os.sep).startswith(guard) and parent != os.path.abspath(stop_at or root):
+        if not os.path.basename(parent).startswith("batch_"):
+            break
         try:
             if os.listdir(parent):
                 break
@@ -345,7 +356,134 @@ def _merge_files(extra_rel: str, primary_rel: str, root: str, dry_run: bool) -> 
     return moved
 
 
-def apply(plan_data: dict, dry_run: bool = True, merge: bool = False) -> dict:
+DUPLICATE_DIR_NAME = "_重复副本"
+
+
+def park_duplicates(plan_data: dict, root: str, dry_run: bool = True) -> dict:
+    """把重复组的非主目录挪到 output/_重复副本/，让货架保持"一件作品一个目录"。
+
+    为什么不直接删：这些副本里可能有主目录没有的页（合并只搬缺失文件），
+    删掉就真没了。挪到一边既不占货架、也随时能回头看。
+    """
+    root = os.path.abspath(root)
+    park_root = os.path.join(root, DUPLICATE_DIR_NAME)
+    actions = []
+    errors = []
+    for group in plan_data.get("duplicates", []):
+        for extra in group["extras"]:
+            src = os.path.join(root, extra["src_rel"].replace("/", os.sep))
+            if not os.path.isdir(src):
+                continue
+            dst = os.path.join(park_root, extra["dir_name"])
+            suffix = 1
+            while os.path.exists(dst):
+                suffix += 1
+                dst = os.path.join(park_root, f"{extra['dir_name']}_{suffix}")
+            record = {"action": "park", "from": extra["src_rel"],
+                      "to": _rel(dst, root), "work_id": group["work_id"]}
+            if dry_run:
+                actions.append({**record, "ok": True})
+                continue
+            try:
+                os.makedirs(park_root, exist_ok=True)
+                os.replace(src, dst)
+                actions.append({**record, "ok": True})
+                # 挪走后原来的批次目录可能空了，顺手清掉
+                for removed in _cleanup_empty(
+                    os.path.dirname(src), root, stop_at=os.path.join(root, SCAN_DIR_NAME)
+                ):
+                    actions.append({"action": "rmdir", "path": removed, "ok": True})
+            except OSError as exc:
+                errors.append({**record, "error": str(exc)})
+    return {
+        "actions": actions,
+        "errors": errors,
+        "parked": sum(1 for item in actions if item["action"] == "park"),
+    }
+
+
+def repair_reports(root: str, dry_run: bool = True) -> dict:
+    """给没有 report.json 的会话重建一份报告。
+
+    扫描进程被强杀时整批都没写报告：会话从历史里消失，里面的作品也会被
+    下一次扫描重新下载。作品目录里现在有 origin（会话/批次）和 metadata_scan.json，
+    足够把报告补回来，并标记 synthesized 以免被误当成原始记录。
+    """
+    root = os.path.abspath(root)
+    scan_root = os.path.join(root, SCAN_DIR_NAME)
+    if not os.path.isdir(scan_root):
+        return {"created": [], "skipped": []}
+
+    # 直接遍历作品目录而不是查索引：同一 id 可能有多份目录，索引只留最全的一份，
+    # 但每份目录的 info.json 里都可能带着自己的会话来源
+    by_session = {}
+    for work_id, work_dir, _depth in library_index.iter_work_dirs(root):
+        info = {}
+        try:
+            with open(os.path.join(work_dir, "info.json"), encoding="utf-8") as handle:
+                info = json.load(handle)
+        except (OSError, ValueError):
+            info = {}
+        origin = info.get("origin") if isinstance(info.get("origin"), dict) else {}
+        session = str(origin.get("session") or "")
+        if not session:
+            continue
+        rel = normalize_rel(os.path.relpath(work_dir, root))
+        by_session.setdefault(session, []).append({
+            "id": work_id,
+            "dir": rel,
+            "batch": str(origin.get("batch") or ""),
+            "title": str(info.get("title") or ""),
+            "has_metadata": os.path.isfile(os.path.join(work_dir, SCAN_NAME)),
+        })
+
+    created = []
+    skipped = []
+    for session, entries in by_session.items():
+        # 会话名来自 info.json 的 origin，必须是单个目录名，别让它跑出扫描根目录
+        if not session or session in (".", "..") or "/" in session or "\\" in session:
+            continue
+        session_dir = os.path.join(scan_root, session)
+        report_path = os.path.join(session_dir, "report.json")
+        if os.path.isfile(report_path):
+            skipped.append(session)
+            continue
+        records = []
+        hits = 0
+        for entry in entries:
+            record = {
+                "id": entry["id"],
+                "title": entry.get("title") or "",
+                "dir": entry["dir"],
+                "batch": entry.get("batch") or "",
+                "has_metadata": bool(entry.get("has_metadata")),
+            }
+            if record["has_metadata"]:
+                hits += 1
+            records.append(record)
+        payload = {
+            "session": session,
+            "synthesized": True,
+            "synthesized_at": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime()),
+            "note": "原报告缺失（进程可能被中断），按作品目录里的 origin 与扫描记录重建",
+            "works": records,
+            "stats": {"inspected": len(records), "hits": hits},
+        }
+        if dry_run:
+            created.append(session)
+            continue
+        try:
+            os.makedirs(session_dir, exist_ok=True)
+            with open(report_path, "w", encoding="utf-8") as handle:
+                json.dump(payload, handle, ensure_ascii=False, indent=2)
+            created.append(session)
+        except OSError:
+            pass
+    return {"created": created, "skipped": skipped}
+
+
+def apply(plan_data: dict, dry_run: bool = True, merge: bool = False,
+          park: bool = False) -> dict:
     """按计划执行。dry_run=True 时只返回会做什么，不动磁盘。"""
     root = plan_data["root"]
     shelf = plan_data["shelf"]
@@ -401,10 +539,18 @@ def apply(plan_data: dict, dry_run: bool = True, merge: bool = False) -> dict:
                     "work_id": group["work_id"], "files": moved, "ok": True,
                 })
 
-    # 3) 同步所有还指着旧路径的 JSON（会话报告里的 dir、作品自己的 metadata_scan.json）
+    # 3) 把重复副本挪走（可选）
+    parked = 0
+    if park:
+        park_result = park_duplicates(plan_data, root, dry_run)
+        actions.extend(park_result["actions"])
+        errors.extend(park_result["errors"])
+        parked = park_result["parked"]
+
+    # 4) 同步所有还指着旧路径的 JSON（会话报告里的 dir、作品自己的 metadata_scan.json）
     synced = _sync_references(root, mapping, moved_dirs, dry_run) if mapping else 0
 
-    # 4) 清理迁移后变空的批次/会话目录
+    # 5) 清理迁移后变空的批次/会话目录
     if not dry_run:
         scan_root = os.path.join(root, SCAN_DIR_NAME)
         for move in plan_data["moves"]:
@@ -415,11 +561,13 @@ def apply(plan_data: dict, dry_run: bool = True, merge: bool = False) -> dict:
     result = {
         "dry_run": dry_run,
         "merge": merge,
+        "park": park,
         "actions": actions,
         "errors": errors,
         "moved": sum(1 for item in actions if item["action"] == "move"),
         "merged_files": sum(item.get("files", 0) for item in actions if item["action"] == "merge"),
         "removed_dirs": sum(1 for item in actions if item["action"] == "rmdir"),
+        "parked": parked,
         "stamped": stamped,
         "synced_json": synced,
     }
@@ -478,6 +626,10 @@ def _main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--plan", action="store_true", help="打印计划（默认行为）")
     parser.add_argument("--apply", action="store_true", help="真的执行迁移")
     parser.add_argument("--merge", action="store_true", help="顺带合并同 id 重复副本里的文件")
+    parser.add_argument("--park", action="store_true",
+                        help="把重复组的非主目录挪到 _重复副本/（不删数据）")
+    parser.add_argument("--repair-reports", action="store_true",
+                        help="给缺 report.json 的会话按作品 origin 重建报告")
     parser.add_argument("--json", action="store_true", help="JSON 输出")
     parser.add_argument("--verify", action="store_true", help="迁移后自检")
     args = parser.parse_args(argv)
@@ -525,13 +677,21 @@ def _main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     print("\n开始执行……")
-    result = apply(plan_data, dry_run=False, merge=args.merge)
+    result = apply(plan_data, dry_run=False, merge=args.merge, park=args.park)
     print(f"  移动 {result['moved']} 个目录，合并 {result['merged_files']} 个文件，"
-          f"清理 {result['removed_dirs']} 个空目录，错误 {len(result['errors'])} 条")
+          f"挪走副本 {result['parked']} 个，清理 {result['removed_dirs']} 个空目录，"
+          f"错误 {len(result['errors'])} 条")
     if result.get("manifest"):
         print(f"  迁移记录：{result['manifest']}")
     for error in result["errors"][:10]:
         print(f"  错误：{error}")
+
+    if args.repair_reports:
+        repaired = repair_reports(root, dry_run=False)
+        if repaired["created"]:
+            print(f"\n重建报告：{', '.join(repaired['created'])}")
+        else:
+            print("\n重建报告：没有缺失报告.json 的会话")
 
     if args.verify:
         check = verify(root)

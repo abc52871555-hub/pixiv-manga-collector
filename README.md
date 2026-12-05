@@ -122,12 +122,17 @@ python library_index.py --root output --stats --verify   # 统计并与暴力扫
 `library_layout.py` 可以把它们收敛到统一的 `output/作品/`，**默认只看不动**：
 
 ```powershell
-python library_layout.py --root output --plan            # 只出计划
-python library_layout.py --root output --apply --merge   # 真正执行并合并重复副本
+python library_layout.py --root output --plan                          # 只出计划
+python library_layout.py --root output --apply --merge --park           # 执行：搬运 + 合并缺失文件 + 归档重复副本
+python library_layout.py --root output --apply --repair-reports         # 给缺 report.json 的会话重建报告
+python library_layout.py --root output --apply --verify                 # 迁移后自检
 ```
 
-搬运是同盘重命名（不复制数据），只清理变空的批次目录，每次执行都会写
+搬运是同盘重命名（不复制数据）；只清理变空的 `batch_*` 目录，会话目录本身保留；
+重复副本挪到 `output/_重复副本/` 而不是删掉；每次执行都会写
 `output/作品/_迁移记录-<时间>.json`，每条源→目标都能回溯。
+迁移会把来源（会话 / 批次 / 是否命中）写进作品的 `info.json`，
+所以搬到 `作品/` 之后，作品库里的来源筛选和历史命中依然有效。
 
 ## 设置
 
