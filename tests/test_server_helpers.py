@@ -8,6 +8,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -221,6 +222,109 @@ class TestMaybeSkip(unittest.TestCase):
         item = {"id": 777, "state": "queued", "dir": "", "pages": 0, "pages_done": 0}
         self.assertFalse(server.DownloadJob._maybe_skip(self.job, item, 5))
         self.assertEqual(item["state"], "queued")
+
+
+class TestUgoira(unittest.TestCase):
+    """动图（ugoira）：zip 解析成页、合成 gif、没有页文件也算已存在。"""
+
+    def _illust(self, work_type="ugoira"):
+        detail = {"id": 888, "type": work_type}
+        if work_type == "ugoira":
+            detail["ugoira_meta"] = {
+                "originalSrc": "https://i.pximg.net/a.zip",
+                "src": "https://i.pximg.net/b.zip",
+                "frames": [{"delay": 50}, {"delay": 60}],
+            }
+        else:
+            detail["meta_single_page"] = {"original_image_url": "https://i.pximg.net/c.jpg"}
+        return detail
+
+    def test_build_pages_returns_zip_with_delays(self):
+        pages = server.build_pages(self._illust())
+        self.assertEqual(len(pages), 1)
+        self.assertEqual(pages[0]["kind"], "ugoira")
+        self.assertTrue(pages[0]["original"].endswith(".zip"))
+        self.assertEqual(pages[0]["delays"], [50, 60])
+
+    def test_normal_work_is_unchanged(self):
+        pages = server.build_pages(self._illust("illust"))
+        self.assertEqual(len(pages), 1)
+        self.assertNotIn("kind", pages[0])
+
+    def test_ugoira_counts_as_one_page(self):
+        with tempfile.TemporaryDirectory() as root:
+            with open(os.path.join(root, "888_ugoira.gif"), "wb") as handle:
+                handle.write(b"x")
+            self.assertEqual(server.count_page_files(root, 888), 1)
+            self.assertTrue(server.ugoira_ready(root, 888))
+
+    def test_convert_ugoira_builds_gif(self):
+        import io
+        import zipfile
+
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as root:
+            zip_path = os.path.join(root, "888_ugoira.zip")
+            with zipfile.ZipFile(zip_path, "w") as archive:
+                for index, color in enumerate(((255, 0, 0), (0, 255, 0))):
+                    buffer = io.BytesIO()
+                    Image.new("RGB", (8, 8), color).save(buffer, format="PNG")
+                    archive.writestr(f"00000{index}.png", buffer.getvalue())
+
+            class FakeJob:
+                _log = staticmethod(lambda *args, **kwargs: None)
+
+            item = {"_pages": [{"kind": "ugoira", "delays": [40, 80]}]}
+            server.DownloadJob._convert_ugoira(FakeJob(), 888, item, root)
+            gif_path = os.path.join(root, "888_ugoira.gif")
+            self.assertTrue(os.path.isfile(gif_path))
+            with Image.open(gif_path) as gif:
+                self.assertEqual(getattr(gif, "n_frames", 1), 2)
+
+
+class TestRateLimiter(unittest.TestCase):
+    """下载限速：0 表示不限，设置后按字节数等待（参考 gallery-dl --limit-rate）。"""
+
+    def test_zero_means_unlimited(self):
+        limiter = server.RateLimiter(0)
+        self.assertFalse(limiter.enabled)
+        started = time.monotonic()
+        limiter.consume(10 * 1024 * 1024)
+        self.assertLess(time.monotonic() - started, 0.05)
+
+    def test_limit_slows_large_chunk(self):
+        limiter = server.RateLimiter(100)          # 100 KB/s
+        self.assertTrue(limiter.enabled)
+        started = time.monotonic()
+        limiter.consume(150 * 1024)                # 1.5 秒的量，允许 0.25 秒突发
+        elapsed = time.monotonic() - started
+        self.assertGreater(elapsed, 0.5)
+        self.assertLess(elapsed, 2.5)
+
+    def test_shared_between_threads(self):
+        """并发下载共用同一个限速器：两次 100KB 合计要等 2 秒的量。"""
+        limiter = server.RateLimiter(100)
+        started = time.monotonic()
+        threads = [
+            threading.Thread(target=limiter.consume, args=(100 * 1024,))
+            for _ in range(2)
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertGreater(time.monotonic() - started, 0.8)
+
+    def test_garbage_value_is_unlimited(self):
+        limiter = server.RateLimiter("not-a-number")
+        self.assertFalse(limiter.enabled)
+
+    def test_settings_clamp(self):
+        settings = server.normalize_settings({"download_limit_kbps": -5})
+        self.assertEqual(settings["download_limit_kbps"], 0)
+        settings = server.normalize_settings({"download_limit_kbps": 999999})
+        self.assertEqual(settings["download_limit_kbps"], 102400)
 
 
 if __name__ == "__main__":

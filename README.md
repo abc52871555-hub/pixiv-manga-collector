@@ -15,6 +15,9 @@
 - **下载**
   - 原图下载，实时 MB/s、页/秒、剩余时间、速度曲线。
   - `.part` 断点续传；失败重试队列；已下载作品可跳过。
+  - 下载限速（KB/s，所有并发合计生效，0 为不限）。
+  - 动图（ugoira）作品自动下载打包 zip，装了 Pillow 时合成 gif。
+  - 按作者的预览接口：`POST /api/preview` 传 `{"mode": "user", "user_id": 123}`。
 - **AI 元数据扫描**
   - 按当前方向持续收集 AI 作品，每批 5/10/20/30/50 个，下载后检查原图。
   - 识别 PNG 文本块、JPEG EXIF/XMP、ComfyUI workflow、NovelAI Comment JSON。
@@ -184,8 +187,12 @@ IFD 扇出），用来确认各项上限真的生效。
 
 - 相关推荐 API 对部分作品可能返回空；如果所有种子都被 R-18/筛选条件排除，会提示没有可用种子。
 - 相关推荐可能展开很多层，开始后需要一点时间才能凑满一批 AI 作品。
-- 有损 WebP 会破坏 LSB，隐写深扫只对无损图片有效；超大图会跳过深扫。
+- 有损 WebP 会破坏 LSB，隐写深扫只对无损图片有效；超大图会跳过深扫
+  （单边 8000 像素、总像素 1200 万以内才做，避免解出几百 MB 数据）。
 - 一键登录依赖 Windows WebView2 和 pywebview；不可用时仍可手动粘贴或导入。
+- 动图（ugoira）没装 Pillow 时只保留 zip 原包，不合成 gif。
+- 按作者目前只有后端接口，界面还没有「作者」标签页。
+- 损坏的图片会带 `damaged: true` 返回，但解析器不会去修复文件。
 
 ## 隐私与免责声明
 
@@ -201,6 +208,13 @@ IFD 扇出），用来确认各项上限真的生效。
 ## 致谢
 
 - 通行密钥 OAuth2 PKCE 流程参考 [gppt](https://github.com/eggplants/get-pixivpy-token)。
+- 功能设计参考了 [gallery-dl](https://github.com/mikf/gallery-dl)、
+  [PixivUtil2](https://github.com/Nandaka/PixivUtil2)、
+  [pixivpy](https://github.com/upbit/pixivpy)、
+  [pixiv-ai-metadata-scanner](https://github.com/deepestevan/pixiv-ai-metadata-scanner)、
+  [Pixiv-Metatan](https://github.com/marc2825/Pixiv-Metatan)：
+  具体参考了什么、哪些只读不抄、许可证怎么算，见 [CREDITS.md](CREDITS.md)。
+- 本项目没有复制上述 GPL 项目的代码；若要再分发，只需遵守本项目的 MIT 许可证。
 - 凭据缓存导入思路参考 [pixiv-token-getter](https://github.com/redtidev1918/pixiv-token-getter)。
 - LSB / Alpha 隐写格式参考 NovelAI 官方元数据工具与公开实现。
 - 感谢所有提交 Issue / PR 的使用者。

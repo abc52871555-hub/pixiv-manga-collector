@@ -158,6 +158,7 @@
     speedtestStatus: $('#speedtestStatus'),
     speedResults: $('#speedResults'),
     downloadTimeout: $('#downloadTimeout'),
+    downloadLimit: $('#downloadLimit'),
     apiInterval: $('#apiInterval'),
     defaultBatch: $('#defaultBatch'),
     maxBatches: $('#maxBatches'),
@@ -1835,6 +1836,7 @@
     els.proxyMode.value = s.proxy_mode || 'system';
     els.proxyUrl.value = s.proxy_url || '';
     els.downloadTimeout.value = String(s.download_timeout || 25);
+    els.downloadLimit.value = String(s.download_limit_kbps || 0);
     els.apiInterval.value = String(s.api_min_interval ?? 0.35);
     els.defaultBatch.value = String(s.scan_batch_size || 10);
     els.maxBatches.value = String(s.scan_max_batches || 0);
@@ -1875,6 +1877,7 @@
       proxy_mode: els.proxyMode.value,
       proxy_url: els.proxyUrl.value.trim(),
       download_timeout: Number(els.downloadTimeout.value) || 25,
+      download_limit_kbps: Math.max(0, Number(els.downloadLimit.value) || 0),
       api_min_interval: Number(els.apiInterval.value) || 0,
       scan_batch_size: Number(els.defaultBatch.value) || 10,
       scan_max_batches: Number(els.maxBatches.value) || 0,

@@ -599,7 +599,14 @@
           <input id="apiInterval" type="number" min="0" max="5" step="0.05" value="0.35">
         </label>
       </div>
-      <p class="field-note">下载支持 .part 断点续传；失败页会保留临时文件，重试时继续下载。</p>
+      <div class="two-col">
+        <label class="field" for="downloadLimit">
+          <span class="field-label">下载限速（KB/s，0 不限）</span>
+          <input id="downloadLimit" type="number" min="0" max="102400" step="64" value="0">
+        </label>
+      </div>
+      <p class="field-note">下载支持 .part 断点续传；失败页会保留临时文件，重试时继续下载。
+        限速对所有并发下载合计生效，网络吃紧时设成 512 左右就够。</p>
     </section>
 
     <section class="key-dialog-section">

@@ -42,6 +42,7 @@ import traceback
 import urllib.parse
 import uuid
 import webbrowser
+import zipfile
 from collections import OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -78,6 +79,7 @@ DEFAULT_SETTINGS = {
     "proxy_url": "",
     "api_min_interval": 0.35,
     "download_timeout": 25,
+    "download_limit_kbps": 0,         # 0 = 不限；所有并发下载合计生效
     "scan_batch_size": 10,
     "scan_max_batches": 0,           # 0 = 不限
     "scan_max_disk_gb": 0,           # 0 = 不限
@@ -428,7 +430,7 @@ def find_work_dir(work_id):
 
 
 def count_page_files(directory, work_id):
-    """统计目录中已下载的页文件数量（{id}_pNN.*，排除 .part）。"""
+    """统计目录中已下载的页文件数量（{id}_pNN.*，排除 .part；动图算 1 页）。"""
     if not directory or not os.path.isdir(directory):
         return 0
     prefix = f"{work_id}_p"
@@ -437,9 +439,22 @@ def count_page_files(directory, work_id):
         for name in os.listdir(directory):
             if name.startswith(prefix) and not name.endswith(".part"):
                 count += 1
+        if not count and ugoira_ready(directory, work_id):
+            count = 1
     except OSError:
         pass
     return count
+
+
+UGOIRA_SUFFIXES = (".gif", ".zip")
+
+
+def ugoira_ready(directory, work_id):
+    """动图作品：zip 下载完或已转成 gif 都算就绪。"""
+    for suffix in UGOIRA_SUFFIXES:
+        if os.path.isfile(os.path.join(directory, f"{work_id}_ugoira{suffix}")):
+            return True
+    return False
 
 
 def scan_downloaded_ids():
@@ -793,6 +808,19 @@ class PixivClient:
             budget=budget,
         )
 
+    def user_illusts(self, user_id, page_url=None, budget=None):
+        """某个作者的作品列表（按最新排序；翻页直接用返回的 next_url）。
+
+        对应 pixivpy 的 ``user_illusts`` 和 PixivUtil2 的「按作者下载」。
+        """
+        if page_url:
+            return self.api_get(page_url, budget=budget)
+        return self.api_get(
+            "/v1/user/illusts",
+            params={"user_id": int(user_id), "type": "illust", "filter": "for_android"},
+            budget=budget,
+        )
+
 
 # ---------------------------------------------------------------------------
 # 全局状态
@@ -845,6 +873,12 @@ def normalize_settings(payload):
         pass
     try:
         result["download_timeout"] = max(5, min(180, int(payload.get("download_timeout", 25))))
+    except (TypeError, ValueError):
+        pass
+    try:
+        result["download_limit_kbps"] = max(
+            0, min(102400, int(payload.get("download_limit_kbps", 0)))
+        )
     except (TypeError, ValueError):
         pass
     try:
@@ -1131,7 +1165,11 @@ def build_item(illust, match_tags, score, downloaded_ids):
 
 
 def build_pages(illust):
-    """按顺序返回每页的 {original, fallback} 下载地址。"""
+    """按顺序返回每页的 {original, fallback} 下载地址。
+
+    ugoira（动图）返回单个"页"，指向 Pixiv 打包好的 zip，并带上每帧延迟；
+    下载后会转成 gif（参考 PixivUtil2 / gallery-dl 的做法）。
+    """
     pages = []
     meta_pages = get(illust, "meta_pages", "metaPages", default=[]) or []
     single = get(illust, "meta_single_page", "metaSinglePage", default={}) or {}
@@ -1141,6 +1179,27 @@ def build_pages(illust):
     if not isinstance(images, dict):
         images = {}
     fallback_global = images.get("large") or images.get("medium") or ""
+
+    illust_type = str(get(illust, "type", default="illust") or "illust").lower()
+    ugoira = get(illust, "ugoira_meta", "ugoiraMeta", default=None)
+    if illust_type == "ugoira" and isinstance(ugoira, dict):
+        original = ugoira.get("originalSrc") or ugoira.get("original_src") or ""
+        fallback = ugoira.get("src") or ""
+        frames = get(ugoira, "frames", default=[]) or []
+        delays = []
+        if isinstance(frames, list):
+            for frame in frames:
+                if isinstance(frame, dict):
+                    delays.append(_int(get(frame, "delay", default=66), 66))
+        if original:
+            pages.append({
+                "original": str(original),
+                "fallback": str(fallback or ""),
+                "kind": "ugoira",
+                "filename": "ugoira.zip",
+                "delays": delays,
+            })
+            return pages
 
     if isinstance(meta_pages, list) and meta_pages:
         for entry in meta_pages:
@@ -1518,6 +1577,96 @@ def preview_by_tag(client, payload, budget, warnings):
 
 
 # ---------------------------------------------------------------------------
+# 预览：按作者
+# ---------------------------------------------------------------------------
+
+def preview_by_user(client, payload, budget, warnings):
+    """拉某个作者的作品列表（参考 PixivUtil2 / gallery-dl 的按作者下载）。
+
+    cursor 语义和标签模式一致：第一次抓 pages 页、只返回前 limit 条，
+    余量交给同一套 carry 机制，不会因为"只显示 20 条"而跳过整页。
+    """
+    user_id = _int(payload.get("user_id") or payload.get("userId"), 0)
+    if user_id <= 0:
+        raise PixivError("按作者模式需要一个作者 ID（user_id）", 400)
+    r18 = _bool(payload.get("r18"), False)
+    work_type = str(payload.get("work_type") or "all").lower()
+    limit = _clamp_int(payload.get("limit"), 1, 100, 20)
+    min_bookmarks = max(0, _int(payload.get("min_bookmarks"), 0))
+    pages = _clamp_int(payload.get("pages"), 1, 10, 2)
+    skip_existing = _bool(payload.get("skip_existing"), False)
+    cursor_raw = payload.get("cursor")
+    cursor = str(cursor_raw or "").strip()
+    carry = None
+    if cursor.startswith(_PREVIEW_CARRY_PREFIX):
+        carry = _carry_take(cursor[len(_PREVIEW_CARRY_PREFIX):])
+        if carry is None:
+            warnings.append("上一批剩余候选已过期，已从第一页重新开始")
+
+    raw_illusts = []
+    next_url = ""
+    if carry is not None:
+        raw_illusts = list(carry.get("raw") or [])
+        next_url = carry.get("next_url") or ""
+    else:
+        page_url = cursor or None
+        for page_index in range(1 if page_url else pages):
+            if budget.left() <= 0:
+                warnings.append("预览 API 调用次数达到上限，已停止继续翻页")
+                break
+            try:
+                data = client.user_illusts(user_id, page_url=page_url, budget=budget)
+            except PixivError as exc:
+                if page_index == 0:
+                    raise
+                warnings.append(f"作者 {user_id} 第 {page_index + 1} 页获取失败：{exc}")
+                break
+            raw_illusts.extend(get(data, "illusts", default=[]) or [])
+            page_url = get(data, "next_url", "nextUrl", default=None)
+            next_url = page_url or ""
+            if not page_url:
+                break
+
+    unique = []
+    seen = set()
+    for illust in raw_illusts:
+        work_id = _int(get(illust, "id", default=0))
+        if work_id <= 0 or work_id in seen:
+            continue
+        seen.add(work_id)
+        unique.append(illust)
+
+    downloaded_ids = scan_downloaded_ids()
+    items = []
+    for illust in unique:
+        if not passes_filters(illust, r18, work_type, min_bookmarks):
+            continue
+        item = build_item(illust, [], 1.0, downloaded_ids)
+        if skip_existing and item["already_downloaded"]:
+            continue
+        items.append(item)
+    items.sort(key=lambda entry: entry.get("create_date") or "", reverse=True)
+
+    if carry is not None:
+        items = list(carry.get("items") or []) + items
+    surplus = items[limit:]
+    items = items[:limit]
+    cursor_out = next_url or ""
+    if surplus:
+        token = _carry_put({"items": surplus, "raw": [], "next_url": next_url or ""})
+        cursor_out = _PREVIEW_CARRY_PREFIX + token
+
+    return {
+        "mode": "user",
+        "items": items,
+        "seed": {"tags": [], "ids": [user_id], "warnings": []},
+        "candidates": len(unique),
+        "next_cursor": cursor_out,
+        "exhausted": not bool(cursor_out),
+    }
+
+
+# ---------------------------------------------------------------------------
 # 预览：相似模式
 # ---------------------------------------------------------------------------
 
@@ -1880,10 +2029,10 @@ def api_related_next(payload):
 
 
 def do_preview(payload):
-    """预览入口：分发 tag / similar 两种模式。"""
+    """预览入口：分发 tag / similar / user 三种模式。"""
     started = time.time()
     mode = str(payload.get("mode") or "tag").lower()
-    if mode not in ("tag", "similar"):
+    if mode not in ("tag", "similar", "user"):
         raise PixivError(f"不支持的 mode：{mode}", 400)
 
     # 若从未连接过但存在密钥文件，则使用内存中的 refresh_token 惰性登录
@@ -1896,6 +2045,8 @@ def do_preview(payload):
 
     if mode == "tag":
         result = preview_by_tag(STATE.client, payload, budget, warnings)
+    elif mode == "user":
+        result = preview_by_user(STATE.client, payload, budget, warnings)
     else:
         result = preview_by_similar(STATE.client, payload, budget, warnings)
 
@@ -1997,6 +2148,42 @@ class WorkCancelled(Exception):
     """作品下载被取消。"""
 
 
+class RateLimiter:
+    """全任务共享的下载限速（参考 gallery-dl 的 --limit-rate）。
+
+    多个作品并发下载时，限速必须合并计算，否则 4 个线程各限 512KB/s
+    实际就是 2MB/s。做法是维护一个"下一次可写入时刻"，
+    每个 chunk 按自己的大小把时刻往后推，写之前睡到那个时刻。
+    """
+
+    # 允许 0.25 秒的突发，避免每个 64KB 块都精确睡一下导致速度抖动
+    BURST_SECONDS = 0.25
+
+    def __init__(self, kbps):
+        try:
+            self.bytes_per_second = max(0, int(kbps)) * 1024.0
+        except (TypeError, ValueError):
+            self.bytes_per_second = 0.0
+        self._lock = threading.Lock()
+        self._next_at = time.monotonic()
+
+    @property
+    def enabled(self):
+        return self.bytes_per_second > 0
+
+    def consume(self, size):
+        """按本次写入的字节数等待。限速为 0 时立即返回。"""
+        if not self.enabled or size <= 0:
+            return
+        with self._lock:
+            now = time.monotonic()
+            start = max(now, self._next_at - self.BURST_SECONDS)
+            self._next_at = start + size / self.bytes_per_second
+            wait = self._next_at - now - self.BURST_SECONDS
+        if wait > 0:
+            time.sleep(wait)
+
+
 class DownloadJob:
     """一个异步下载任务。"""
 
@@ -2010,6 +2197,7 @@ class DownloadJob:
         self.cancel_event = threading.Event()
         self.stop_event = threading.Event()
         self.session = build_http_session()  # 图片下载专用（不带 API 限速）
+        self.limiter = RateLimiter(STATE.settings.get("download_limit_kbps") or 0)
 
         created = now_ms()
         self.state = "running"
@@ -2212,14 +2400,8 @@ class DownloadJob:
                 item["title"] = title
             item["_tags"] = illust_tag_pairs(detail)
 
-            if item["_type"] == "ugoira":
-                with self.lock:
-                    item["state"] = "skipped"
-                    item["pages"] = 0
-                    item["error"] = "动图（ugoira）暂不支持下载"
-                    self.skipped_works += 1
-                self._log("warn", f"跳过动图作品 {work_id}《{item['title']}》：暂不支持 ugoira")
-                continue
+            # ugoira（动图）不再跳过：build_pages 会给一个指向打包 zip 的"页"，
+            # 下完后转成 gif（参考 PixivUtil2 / gallery-dl 的做法）
 
             pages = build_pages(detail)
             if not pages:
@@ -2292,6 +2474,8 @@ class DownloadJob:
                     item["bytes"] += written
                     current["pages_done"] = index + 1
                     self.done_pages += 1
+            if any(page.get("kind") == "ugoira" for page in item["_pages"]):
+                self._convert_ugoira(work_id, item, work_dir)
             with self.lock:
                 item["state"] = "done"
                 self.done_works += 1
@@ -2319,6 +2503,55 @@ class DownloadJob:
             elif work_dir:
                 self._mark_incomplete(work_dir, item, state)
 
+    def _convert_ugoira(self, work_id, item, work_dir):
+        """把 ugoira 的打包 zip 合成 gif（参考 PixivUtil2 的做法）。
+
+        Pillow 是可选依赖：没装就保留 zip 原包，并在日志里说清楚，
+        这样至少帧数据还在，装好 Pillow 后可以再转。
+        """
+        zip_path = os.path.join(work_dir, f"{work_id}_ugoira.zip")
+        gif_path = os.path.join(work_dir, f"{work_id}_ugoira.gif")
+        if not os.path.isfile(zip_path):
+            return
+        if os.path.isfile(gif_path):
+            return
+        try:
+            from PIL import Image  # noqa: PLC0415 - 可选依赖
+        except Exception:  # noqa: BLE001
+            self._log("warn", f"{work_id} 是动图，但没有 Pillow，已保留 zip 原包")
+            return
+        images = []
+        try:
+            with zipfile.ZipFile(zip_path) as archive:
+                names = sorted(
+                    name for name in archive.namelist()
+                    if name.lower().endswith((".jpg", ".jpeg", ".png", ".webp"))
+                )
+                if not names:
+                    self._log("warn", f"{work_id} 的 zip 里没有图片帧")
+                    return
+                if len(names) > MAX_UGOIRA_FRAMES:
+                    names = names[:MAX_UGOIRA_FRAMES]
+                for name in names:
+                    with archive.open(name) as handle:
+                        frame = Image.open(io.BytesIO(handle.read())).convert("RGBA")
+                        images.append(frame)
+            delays = item["_pages"][0].get("delays") or []
+            durations = [max(20, int(value)) for value in delays[: len(images)]]
+            while len(durations) < len(images):
+                durations.append(durations[-1] if durations else 66)
+            images[0].save(
+                gif_path,
+                save_all=True,
+                append_images=images[1:],
+                duration=durations,
+                loop=0,
+                disposal=2,
+            )
+            self._log("info", f"{work_id} 动图已合成 gif（{len(images)} 帧）")
+        except Exception as exc:  # noqa: BLE001 - 转 gif 失败不该让作品算失败
+            self._log("warn", f"{work_id} 动图合成 gif 失败（{exc}），已保留 zip 原包")
+
     def _mark_incomplete(self, work_dir, item, state):
         """给没下完的作品目录留一个标记，别让残缺目录冒充完整作品。"""
         if not work_dir or not os.path.isdir(work_dir):
@@ -2345,10 +2578,16 @@ class DownloadJob:
             urls.append(page["fallback"])
 
         timeout_setting = max(5, int(STATE.settings.get("download_timeout") or 25))
+        limiter = getattr(self, "limiter", None)
         last_error = ""
         for url in urls:
             ext = guess_ext("", url)
-            final_path = os.path.join(work_dir, f"{work_id}_p{index:02d}{ext}")
+            if page.get("filename"):
+                # ugoira 的打包 zip 不是图片：文件名由 build_pages 决定，扩展名不靠猜
+                stem, suffix = os.path.splitext(page["filename"])
+                final_path = os.path.join(work_dir, f"{work_id}_{stem or 'page'}{suffix or '.bin'}")
+            else:
+                final_path = os.path.join(work_dir, f"{work_id}_p{index:02d}{ext}")
             part_path = final_path + ".part"
             for attempt in range(3):  # 首次 + 2 次重试
                 if self.cancel_event.is_set():
@@ -2434,6 +2673,8 @@ class DownloadJob:
                                     written += len(chunk)
                                     with self.lock:
                                         self.total_bytes += len(chunk)
+                                    if limiter is not None:
+                                        limiter.consume(len(chunk))
                             if written <= 0:
                                 raise RuntimeError("响应内容为空")
                             if expected_total and written != expected_total:
@@ -2609,9 +2850,13 @@ def prune_jobs(keep=30):
 # ---------------------------------------------------------------------------
 
 AI_SCAN_DIR_NAME = "AI元数据扫描"
-IMAGE_FILE_RE = re.compile(r"^\d+_p\d+\.(?:jpg|jpeg|png|webp|gif)$", re.IGNORECASE)
+IMAGE_FILE_RE = re.compile(
+    r"^(?:\d+_p\d+\.(?:jpg|jpeg|png|webp|gif)|\d+_ugoira\.gif)$", re.IGNORECASE
+)
 # 没下完的作品目录里留这个标记（点开头，不会被当成图片，也不影响作品库遍历）
 INCOMPLETE_MARKER = ".incomplete.json"
+# 动图转 gif 时的帧数上限（Pillow 要把所有帧读进内存）
+MAX_UGOIRA_FRAMES = 600
 
 
 class ScanJob:
