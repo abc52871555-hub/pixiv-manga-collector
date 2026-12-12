@@ -113,7 +113,30 @@ class FakeBrowseClient:
 
     def search_illust(self, word, sort="date_desc", budget=None, page_url=None):
         self.calls.append(("tag", word, bool(page_url)))
-        return {"illusts": make_illusts(970000, 10), "next_url": None}
+        if word not in ("AI生成", "AIイラスト"):
+            return {"illusts": make_illusts(970000, 10), "next_url": None}
+        # AI 标签流：每个标签两页，作品带 AI 标记（或混入一条非 AI 用来验证过滤）
+        offset = 1 if page_url else 0
+        base = {"AI生成": 980000, "AIイラスト": 985000}[word]
+        illusts = make_illusts(base + offset * 10, 10)
+        if not page_url:
+            illusts.append({
+                "id": base + 99,
+                "title": "非 AI 作品",
+                "type": "illust",
+                "page_count": 1,
+                "x_restrict": 0,
+                "total_bookmarks": 1,
+                "tags": ["風景"],
+                "user": {"id": 7, "name": "作者"},
+                "image_urls": {"large": "https://example.invalid/b.jpg"},
+            })
+        for illust in illusts:
+            if "非 AI" not in illust["title"]:
+                illust["tags"] = ["AI生成"]
+                illust["illust_ai_type"] = 2
+        next_url = None if offset else f"https://app-api.pixiv.net/v1/search/illust?page=2&word={word}"
+        return {"illusts": illusts, "next_url": next_url}
 
 
 class BrowseTest(unittest.TestCase):
@@ -229,6 +252,40 @@ class BrowseTest(unittest.TestCase):
         self.assertEqual(data2["source"], "tag")
         self.assertEqual(data2["tag"], "原神")
         self.assertTrue(any(call[0] == "tag" and call[1] == "原神" for call in self.client.calls))
+
+    def test_ai_tag_source_keeps_only_ai_works(self):
+        data, _warnings = self._call(source="ai_tag")
+        self.assertEqual(data["source"], "ai_tag")
+        self.assertTrue(data["items"])
+        for item in data["items"]:
+            self.assertTrue(item["is_ai"], f"{item['id']} 不是 AI 作品却出现在 AI 标签流里")
+
+    def test_ai_tag_paginates_through_two_tags(self):
+        seen = []
+        cursor = ""
+        for _ in range(6):
+            data, _warnings = self._call(source="ai_tag", cursor=cursor)
+            seen.extend(item["id"] for item in data["items"])
+            if data["exhausted"]:
+                break
+            cursor = data["next_cursor"]
+        self.assertTrue(data["exhausted"])
+        self.assertEqual(len(seen), len(set(seen)), "分页出现重复作品")
+        # 两个 AI 标签各自贡献一批
+        words = [call[1] for call in self.client.calls if call[0] == "tag"]
+        self.assertGreaterEqual(len(set(words)), 2)
+
+    def test_downloads_go_to_works_folder(self):
+        job = server.DownloadJob("t", [{"id": 1, "title": "x"}])
+        self.assertEqual(
+            os.path.basename(job.output_dir),
+            "作品",
+            "下载应该直接落到 <输出>/作品，而不是输出根目录",
+        )
+        self.assertEqual(
+            os.path.dirname(os.path.abspath(job.output_dir)),
+            os.path.abspath(server.STATE.output_dir),
+        )
 
     def test_filters_apply(self):
         data, _warnings = self._call(min_bookmarks=99999)

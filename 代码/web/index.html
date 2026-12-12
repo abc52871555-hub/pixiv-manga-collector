@@ -764,6 +764,7 @@
     <button type="button" data-source="new">新作</button>
     <button type="button" data-source="follow">关注</button>
     <button type="button" data-source="users">推荐画师</button>
+    <button type="button" data-source="ai_tag">AI 标签</button>
     <button type="button" data-source="tag">标签</button>
   </nav>
 
@@ -789,6 +790,11 @@
       <input type="checkbox" id="browseOnlyNew">
       <span class="check-box" aria-hidden="true"></span>
       <span>只看未下载</span>
+    </label>
+    <label class="check browse-only-new" title="按 Pixiv 的 AI 标记或标签关键字筛选">
+      <input type="checkbox" id="browseOnlyAi">
+      <span class="check-box" aria-hidden="true"></span>
+      <span>只看 AI 标签</span>
     </label>
     <button class="btn btn-outline btn-sm" id="browseScanBtn" type="button">扫描第一页 AI</button>
     <button class="btn btn-quiet btn-sm" id="browseClearScan" type="button" hidden>清空扫描结果</button>

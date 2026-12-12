@@ -117,6 +117,7 @@
     browseRankingMode: $('#browseRankingMode'),
     browseFilters: $('#browseFilters'),
     browseOnlyNew: $('#browseOnlyNew'),
+    browseOnlyAi: $('#browseOnlyAi'),
     browseScanBtn: $('#browseScanBtn'),
     browseClearScan: $('#browseClearScan'),
     browseScanStatus: $('#browseScanStatus'),
@@ -3589,6 +3590,7 @@
         loaded: false,
         filter: 'all',
         onlyNew: false,
+        onlyAi: false,
         verdicts: {},
         scanBusy: false,
         scanTotal: 0,
@@ -3757,9 +3759,13 @@
 
   function browseBaseItems() {
     const browse = browseState();
-    return browse.onlyNew
+    let base = browse.onlyNew
       ? browse.items.filter((item) => !item.already_downloaded)
       : browse.items;
+    if (browse.onlyAi) {
+      base = base.filter((item) => item.is_ai);
+    }
+    return base;
   }
 
   function browseCounts() {
@@ -3870,12 +3876,17 @@
     viewBtn.className = 'btn btn-outline btn-sm';
     viewBtn.textContent = '看大图';
     viewBtn.addEventListener('click', () => openBrowseViewer(item));
-    const pickBtn = document.createElement('button');
-    pickBtn.type = 'button';
-    pickBtn.className = 'btn btn-outline btn-sm';
-    pickBtn.textContent = item.already_downloaded ? '已在库' : '加入下载列表';
-    pickBtn.addEventListener('click', () => browsePickItem(item));
-    actions.append(viewBtn, pickBtn);
+    const dlBtn = document.createElement('button');
+    dlBtn.type = 'button';
+    dlBtn.className = 'btn btn-primary btn-sm';
+    if (item.already_downloaded) {
+      dlBtn.textContent = '已在库';
+      dlBtn.disabled = true;
+    } else {
+      dlBtn.textContent = '下载到库';
+      dlBtn.addEventListener('click', () => browseDownload(item, dlBtn));
+    }
+    actions.append(viewBtn, dlBtn);
     body.append(title, meta, actions);
     card.appendChild(body);
 
@@ -4203,15 +4214,21 @@
     showToast(`已加入下载列表：${item.title || item.id}`);
   }
 
-  async function browseDownload(item) {
+  async function browseDownload(item, button) {
     if (!state.connected) {
-      showToast('请先连接账号', 'error');
+      showToast('请先连接账号（右上角「连接账号」或重启程序自动连接）', 'error');
       return;
     }
     if (state.jobId) {
-      showToast('已有下载任务在跑，先等它结束', 'error');
+      showToast('已有下载任务在跑：先等它结束，或点右上角「全部停止」', 'error');
       return;
     }
+    const label = button ? button.textContent : '';
+    if (button) {
+      button.disabled = true;
+      button.textContent = '创建任务…';
+    }
+    showToast(`正在创建下载任务：${item.title || item.id}`);
     try {
       const data = await api('/api/download', {
         method: 'POST',
@@ -4232,7 +4249,9 @@
           skip_existing: els.skipExisting.checked,
         },
       });
-      closeBrowseWindow();
+      if (els.browseStatus) {
+        els.browseStatus.textContent = `已开始下载「${item.title || item.id}」，关掉窗口看进度`;
+      }
       state.jobId = data.job_id;
       els.dock.dataset.state = 'running';
       els.openOutputBtn.hidden = true;
@@ -4242,10 +4261,18 @@
       els.logWrap.hidden = false;
       state.sparkPoints = [];
       resetProgress(1);
-      showToast(`开始下载：${item.title || item.id}`);
+      showToast(`已开始下载：${item.title || item.id}（存到 输出/作品）`);
       pollJob();
+      closeBrowseWindow();
     } catch (err) {
+      if (button) {
+        button.disabled = false;
+        button.textContent = label || '下载到库';
+      }
       showToast(err.message, 'error');
+      if (els.browseStatus) {
+        els.browseStatus.textContent = `下载失败：${err.message}`;
+      }
     }
   }
 
@@ -4297,6 +4324,14 @@
       updateBrowseScanUi();
       autoFillBrowse();
     });
+    if (els.browseOnlyAi) {
+      els.browseOnlyAi.addEventListener('change', () => {
+        browseState().onlyAi = els.browseOnlyAi.checked;
+        renderBrowseFeed();
+        updateBrowseScanUi();
+        autoFillBrowse();
+      });
+    }
     els.browseScanBtn.addEventListener('click', scanBrowseItems);
     if (els.browseClearScan) {
       els.browseClearScan.addEventListener('click', () => {

@@ -1244,6 +1244,8 @@ def build_item(illust, match_tags, score, downloaded_ids):
         "author": illust_author(illust),
         "thumb_url": illust_thumb_url(illust),
         "already_downloaded": work_id in downloaded_ids,
+        # Pixiv 自己的 AI 标记（illust_ai_type=2）或标签里带 AI 关键字
+        "is_ai": is_ai_work(illust),
     }
 
 
@@ -1774,7 +1776,7 @@ def _browse_state_decode(cursor):
     return data if isinstance(data, dict) else None
 
 
-BROWSE_SOURCES = ("recommended", "ranking", "new", "follow", "users", "tag")
+BROWSE_SOURCES = ("recommended", "ranking", "new", "follow", "users", "tag", "ai_tag")
 
 
 def _build_user_card(preview):
@@ -1811,6 +1813,40 @@ def _browse_fetch(client, source, state, tag, ranking_mode, budget):
         return client.search_illust(tag, budget=budget, page_url=page_url)
     return client.search_illust(tag, sort="date_desc", budget=budget)
 
+
+AI_BROWSE_TAGS = ("AI生成", "AIイラスト")
+
+
+def _browse_ai_tag(client, state, budget, warnings):
+    """「AI 标签」：按 AI 标签搜索，只留 AI 作品。
+
+    注意：Pixiv 不为 AI 作品提供相关推荐（related 返回 0 条），普通作品的
+    相关里也不会混进 AI 作品，所以这里只能走标签搜索，而不是 related。
+    """
+    tags = list(AI_BROWSE_TAGS)
+    tag_index = int(state.get("tag_index") or 0)
+    if tag_index >= len(tags):
+        return [], {}
+    word = tags[tag_index]
+    page_url = state.get("next_url") or None
+    if budget.left() <= 0:
+        warnings.append("预览 API 调用次数达到上限，已停止继续翻页")
+        return [], {}
+    data = client.search_illust(word, sort="date_desc", page_url=page_url, budget=budget)
+    illusts = get(data, "illusts", default=[]) or []
+    next_url = get(data, "next_url", "nextUrl", default=None)
+    if next_url:
+        state["next_url"] = next_url
+    else:
+        # 这个标签翻到底了，换下一个 AI 标签；都翻完就到底
+        next_index = tag_index + 1
+        state.pop("next_url", None)
+        if next_index >= len(tags):
+            state = {}
+        else:
+            state["tag_index"] = next_index
+    raw = [illust for illust in illusts if is_ai_work(illust)]
+    return raw, state
 
 def preview_by_browse(client, payload, budget, warnings):
     """像逛 P 站一样浏览：为你推荐 / 排行榜 / 新作 / 关注 / 推荐画师 / 标签。
@@ -1853,6 +1889,8 @@ def preview_by_browse(client, payload, budget, warnings):
         raw_illusts = list(carry.get("raw") or [])
         users = list(carry.get("users") or [])
         state = carry.get("state") or {}
+    elif source == "ai_tag":
+        raw_illusts, state = _browse_ai_tag(client, state, budget, warnings)
     else:
         seen = set()
         seen_users = set()
@@ -2752,7 +2790,8 @@ class DownloadJob:
 
     def __init__(self, job_id, works, concurrency=4, pages_limit=0, skip_existing=True):
         self.id = job_id
-        self.output_dir = STATE.output_dir
+        # 直接下到「作品」目录：下载完就是库里的作品，不用再跑目录收敛
+        self.output_dir = os.path.join(STATE.output_dir, "作品")
         self.concurrency = concurrency
         self.pages_limit = pages_limit
         self.skip_existing = skip_existing
