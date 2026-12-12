@@ -1,0 +1,850 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pixiv 漫画采集 · 版本线路图</title>
+<style>
+  :root {
+    --paper: #f6f0e4;
+    --paper-bright: #fffdf8;
+    --paper-deep: #ece1cc;
+    --ink: #241f18;
+    --ink-soft: #5d5344;
+    --ink-faint: #8f8169;
+    --line: rgba(120, 100, 70, .22);
+    --accent: #b4402a;
+    --moss: #4c6b4f;
+    --gold: #a8791f;
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body { height: 100%; }
+
+  body {
+    margin: 0;
+    display: flex;
+    flex-direction: column;
+    background:
+      radial-gradient(900px 420px at 8% -10%, #fffdf7 0%, transparent 60%),
+      radial-gradient(700px 380px at 96% 0%, #f7efdc 0%, transparent 55%),
+      var(--paper);
+    color: var(--ink);
+    font-family: "Noto Sans SC", "Source Han Sans SC", "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* ── 顶部 ─────────────────────────────── */
+
+  header {
+    flex: none;
+    padding: 26px clamp(20px, 4vw, 52px) 14px;
+  }
+
+  .eyebrow {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 12px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: var(--paper-bright);
+    color: var(--accent);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: .1em;
+  }
+
+  h1 {
+    margin: 12px 0 6px;
+    font-size: clamp(22px, 2.6vw, 32px);
+    line-height: 1.2;
+    letter-spacing: -.01em;
+  }
+
+  h1 span {
+    display: block;
+    margin-top: 6px;
+    font-size: 13px;
+    font-weight: 500;
+    letter-spacing: 0;
+    color: var(--ink-soft);
+  }
+
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 14px;
+  }
+
+  .chip {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 6px;
+    padding: 5px 11px;
+    border-radius: 9px;
+    background: var(--paper-bright);
+    border: 1px solid var(--line);
+    font-size: 11.5px;
+    color: var(--ink-faint);
+  }
+
+  .chip b { font-size: 14px; color: var(--ink); }
+  .chip.is-accent b { color: var(--accent); }
+  .chip.is-moss b { color: var(--moss); }
+
+  .hintbar {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    margin-top: 10px;
+    font-size: 11.5px;
+    color: var(--ink-faint);
+  }
+
+  .hintbar kbd {
+    padding: 1px 5px;
+    border-radius: 4px;
+    border: 1px solid var(--line);
+    background: var(--paper-bright);
+    font-family: inherit;
+    font-size: 10.5px;
+  }
+
+  .legend { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+  .legend i {
+    width: 22px;
+    height: 3px;
+    border-radius: 2px;
+    background: var(--ink);
+  }
+  .legend i.is-branch { background: var(--accent); }
+  .legend i.is-dash {
+    background: repeating-linear-gradient(90deg, var(--accent) 0 5px, transparent 5px 9px);
+  }
+
+  /* ── 画布（横向滚动） ─────────────────── */
+
+  .stage {
+    flex: 1;
+    min-height: 0;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .scroller {
+    flex: 1;
+    min-height: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    cursor: grab;
+    scrollbar-width: thin;
+    scrollbar-color: var(--paper-deep) transparent;
+    padding-bottom: 6px;
+  }
+
+  .scroller.is-dragging { cursor: grabbing; }
+
+  .scroller::-webkit-scrollbar { height: 10px; }
+  .scroller::-webkit-scrollbar-thumb {
+    background: var(--paper-deep);
+    border-radius: 8px;
+  }
+  .scroller::-webkit-scrollbar-track { background: transparent; }
+
+  .canvas {
+    position: relative;
+    height: 100%;
+    min-height: 480px;
+  }
+
+  .canvas svg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+    pointer-events: none;
+  }
+
+  .rail { fill: none; stroke-linejoin: round; stroke-linecap: round; }
+  .rail-main { stroke: var(--ink); stroke-width: 3; }
+  .rail-branch { stroke: var(--accent); stroke-width: 3; }
+  .rail-merge {
+    stroke: var(--accent);
+    stroke-width: 2.5;
+    stroke-dasharray: 7 8;
+    opacity: .75;
+  }
+
+  .tickmark { stroke: var(--line); stroke-width: 1.5; }
+
+  /* ── 节点 ─────────────────────────────── */
+
+  .node {
+    position: absolute;
+    transform: translate(-50%, -50%);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0;
+    background: none;
+    border: 0;
+    padding: 0;
+    font: inherit;
+    color: inherit;
+    cursor: pointer;
+  }
+
+  .node:focus { outline: none; }
+
+  .dot {
+    position: relative;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: var(--paper-bright);
+    border: 3px solid var(--ink);
+    transition: transform .14s ease, box-shadow .14s ease, border-color .14s ease;
+  }
+
+  .node.is-branch .dot { border-color: var(--accent); }
+  .node.is-pending .dot { border-style: dashed; }
+
+  .node:hover .dot,
+  .node:focus-visible .dot,
+  .node.is-active .dot {
+    transform: scale(1.22);
+    box-shadow: 0 0 0 6px rgba(180, 64, 42, .12);
+  }
+
+  .node.is-branch:hover .dot,
+  .node.is-branch:focus-visible .dot,
+  .node.is-branch.is-active .dot {
+    box-shadow: 0 0 0 6px rgba(180, 64, 42, .16);
+  }
+
+  .node .label {
+    position: absolute;
+    top: 26px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    white-space: nowrap;
+    pointer-events: none;
+  }
+
+  .node.is-above .label {
+    top: auto;
+    bottom: 26px;
+  }
+
+  .node .label b {
+    font-size: 14px;
+    letter-spacing: -.01em;
+  }
+
+  .node .label small {
+    font-size: 11px;
+    color: var(--ink-faint);
+  }
+
+  .node .label em {
+    font-style: normal;
+    font-size: 10.5px;
+    padding: 0 6px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    color: var(--ink-faint);
+    background: var(--paper-bright);
+  }
+
+  .node.is-branch .label b { color: var(--accent); }
+
+  /* 锚点竖直引线 */
+  .node .stem {
+    position: absolute;
+    width: 1px;
+    background: var(--line);
+    left: 50%;
+    transform: translateX(-.5px);
+  }
+
+  /* ── 悬停详情 ─────────────────────────── */
+
+  .tip {
+    position: fixed;
+    z-index: 50;
+    width: 340px;
+    max-width: calc(100vw - 32px);
+    padding: 14px 16px 12px;
+    border-radius: 14px;
+    background: var(--paper-bright);
+    border: 1px solid var(--line);
+    box-shadow: 0 18px 44px -22px rgba(60, 45, 20, .55);
+    opacity: 0;
+    transform: translateY(6px);
+    pointer-events: none;
+    transition: opacity .12s ease, transform .12s ease;
+  }
+
+  .tip.is-open { opacity: 1; transform: translateY(0); }
+
+  .tip-head {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    margin-bottom: 2px;
+  }
+
+  .tip-head b { font-size: 15px; }
+  .tip-head .state {
+    margin-left: auto;
+    font-size: 10.5px;
+    font-weight: 700;
+    padding: 1px 8px;
+    border-radius: 999px;
+  }
+
+  .state.is-live { background: var(--moss); color: #fffdf8; }
+  .state.is-local { background: var(--accent); color: #fffdf8; }
+  .state.is-wait { background: transparent; border: 1px dashed var(--accent); color: var(--accent); }
+
+  .tip-sub {
+    font-size: 11.5px;
+    color: var(--ink-faint);
+    margin-bottom: 8px;
+  }
+
+  .tip ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .tip li {
+    position: relative;
+    padding-left: 14px;
+    font-size: 12px;
+    line-height: 1.55;
+    color: var(--ink-soft);
+  }
+
+  .tip li::before {
+    content: "";
+    position: absolute;
+    left: 3px;
+    top: 7px;
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--accent);
+    opacity: .7;
+  }
+
+  .tip-foot {
+    margin-top: 10px;
+    padding-top: 8px;
+    border-top: 1px dashed var(--line);
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 11px;
+    color: var(--ink-faint);
+  }
+
+  .tip-foot code {
+    font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+    background: var(--paper-deep);
+    padding: 0 5px;
+    border-radius: 4px;
+    color: var(--ink-soft);
+  }
+
+  footer {
+    flex: none;
+    padding: 10px clamp(20px, 4vw, 52px) 14px;
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 11px;
+    color: var(--ink-faint);
+  }
+
+  footer .scroll-state { display: flex; align-items: center; gap: 8px; }
+
+  .progress {
+    width: 120px;
+    height: 3px;
+    border-radius: 2px;
+    background: var(--paper-deep);
+    overflow: hidden;
+  }
+
+  .progress i {
+    display: block;
+    height: 100%;
+    width: 30%;
+    background: var(--ink-soft);
+    border-radius: 2px;
+    transition: width .08s linear;
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="eyebrow">GIT 线路图 · 2026-12-12</div>
+  <h1>版本与提交时间线
+    <span>一条线从 v1.0.0 走到现在：先原地加固（抬升一段），再从分叉点长出 v1.2.0。悬停节点看每个版本加了什么。</span>
+  </h1>
+
+  <div class="chips">
+    <span class="chip">GitHub <b>4</b> 个提交</span>
+    <span class="chip is-moss">main <b>+13</b> 未推送</span>
+    <span class="chip is-accent">分支 <b>+8</b> 未合并</span>
+    <span class="chip">测试 <b>0 → 99 → 166</b></span>
+    <span class="chip">版本 <b>1.1.0 → 1.2.0</b></span>
+    <span class="chip is-accent">落后远端 <b>22</b> 个提交</span>
+  </div>
+
+  <div class="hintbar">
+    <span>按住拖动或滚轮左右看</span>
+    <span><kbd>←</kbd><kbd>→</kbd> 也能滚</span>
+    <div class="legend">
+      <i></i><span>main</span>
+      <i class="is-branch"></i><span>分支</span>
+      <i class="is-dash"></i><span>待合并</span>
+    </div>
+  </div>
+</header>
+
+<div class="stage">
+  <div class="scroller" id="scroller" tabindex="0" aria-label="版本线路图，可左右滚动">
+    <div class="canvas" id="canvas">
+      <svg id="rails" aria-hidden="true">
+        <path id="mainRail" class="rail rail-main" d=""></path>
+        <path id="branchRail" class="rail rail-branch" d=""></path>
+        <path id="mergeRail" class="rail rail-merge" d=""></path>
+        <g id="ticks"></g>
+      </svg>
+      <!-- 节点由脚本插入 -->
+    </div>
+  </div>
+</div>
+
+<div class="tip" id="tip" role="tooltip" aria-hidden="true">
+  <div class="tip-head"><b id="tipVersion"></b><span class="state" id="tipState"></span></div>
+  <div class="tip-sub" id="tipSub"></div>
+  <ul id="tipList"></ul>
+  <div class="tip-foot" id="tipFoot"></div>
+</div>
+
+<footer>
+  <span>Pixiv 漫画采集 · 本地仓库 feat/reference-features · 数据取自 git log</span>
+  <span class="scroll-state">
+    <span id="scrollPercent">0%</span>
+    <span class="progress"><i id="progressBar"></i></span>
+  </span>
+</footer>
+
+<script>
+(function () {
+  "use strict";
+
+  /* ── 数据：每个点 = 一个版本 / 阶段 ───────────────── */
+
+  var STEPS = [
+    {
+      id: "v100",
+      x: 150,
+      stage: "base",
+      version: "v1.0.0",
+      short: "首次开源",
+      date: "2026-10-25",
+      state: "已发布",
+      stateKind: "live",
+      sub: "GitHub 第一个公开提交 · 12 个文件 · 0 个测试",
+      details: [
+        "三种抓取方向：按标签 / 按作品找相似 / 相关推荐",
+        "原图下载：.part 断点续传、失败重试、速度曲线",
+        "AI 元数据扫描雏形：PNG 文本块、EXIF/XMP",
+        "本机 Web 界面，只监听 127.0.0.1"
+      ],
+      foot: ["标签", "v1.0.0", "3d362ab", "0 测试"]
+    },
+    {
+      id: "v110",
+      x: 470,
+      stage: "base",
+      version: "v1.1.0",
+      short: "下载库",
+      date: "2026-10-25",
+      state: "已发布",
+      stateKind: "live",
+      sub: "下载库筛选 / 分组 / 查看器 · 当天补了安全截图",
+      details: [
+        "下载库：按来源 / 类型 / 标签 / 作者 / 会话筛选",
+        "内置图片查看器：翻页、缩略图、键盘左右键",
+        "README 换成无 R18 的界面截图"
+      ],
+      foot: ["标签", "v1.1.0", "d5a75b0", "同日 3 提交"]
+    },
+    {
+      id: "gh",
+      x: 760,
+      stage: "base",
+      version: "GitHub HEAD",
+      short: "11-01 最后同步",
+      date: "2026-11-01",
+      state: "远端停在这",
+      stateKind: "live",
+      sub: "远端最后一次推送，之后 6 周没有任何提交",
+      details: [
+        "下载库管理、元数据查看、输入记忆",
+        "你朋友现在拉 GitHub 得到的就是这一版",
+        "仍然 0 个测试、没有索引、去重是坏的"
+      ],
+      foot: ["origin/main", "f31e90b", "4 提交", "0 测试"]
+    },
+    {
+      id: "local",
+      x: 1040,
+      stage: "raised",
+      version: "main 加固",
+      short: "+13 提交 · 99 测试",
+      date: "2026-12-05",
+      state: "未推送",
+      stateKind: "local",
+      sub: "原地抬升：不加大功能，把地基修好",
+      details: [
+        "SQLite 作品索引：skip_existing 真的生效了",
+        "refresh_token 不再走 HTTP；400/401/Retry-After 全部修对",
+        "半成品不再冒充已下载；扫描不再空转",
+        "作品库 4.7 秒 → 0.2 秒",
+        "解析器加固：先校验尺寸再解码，解压/EXIF 都设额度",
+        "目录收敛工具：只搬不删，副本归档可回溯"
+      ],
+      foot: ["+13 提交", "4ee015b", "99 测试", "版本号仍 1.1.0"]
+    },
+    {
+      id: "v120",
+      x: 1240,
+      stage: "branch",
+      version: "v1.2.0",
+      short: "+8 提交 · 166 测试",
+      date: "2026-12-05",
+      state: "未合并",
+      stateKind: "wait",
+      branch: true,
+      sub: "从 main 分出去的功能分支 feat/reference-features",
+      details: [
+        "动图 ugoira / 下载限速 / 按作者",
+        "逛逛独立窗口：为你推荐、排行榜、新作、关注、推荐画师",
+        "自动连接、全部停止、只取这些、单作品提取",
+        "输入文件夹：扫本地图片，快速标出 AI 痕迹",
+        "组件一键安装、手动提取 4 步引导",
+        "程序改成「代码 / 输入 / 输出」三文件夹"
+      ],
+      foot: ["feat/reference-features", "ff431d3", "+8 提交", "未合并 / 未推送"]
+    }
+  ];
+
+  var CANVAS_W = 1700;
+
+  var scroller = document.getElementById("scroller");
+  var canvas = document.getElementById("canvas");
+  var tip = document.getElementById("tip");
+  var tipVersion = document.getElementById("tipVersion");
+  var tipState = document.getElementById("tipState");
+  var tipSub = document.getElementById("tipSub");
+  var tipList = document.getElementById("tipList");
+  var tipFoot = document.getElementById("tipFoot");
+  var progressBar = document.getElementById("progressBar");
+  var scrollPercent = document.getElementById("scrollPercent");
+
+  var mainRail = document.getElementById("mainRail");
+  var branchRail = document.getElementById("branchRail");
+  var mergeRail = document.getElementById("mergeRail");
+  var ticks = document.getElementById("ticks");
+
+  var nodeEls = {};
+  var yById = {};
+  var activeId = "";
+
+  canvas.style.width = CANVAS_W + "px";
+
+  /* ── 画线：直线 + 斜向抬升，拐角圆角 ─────────────── */
+
+  function norm(a, b) {
+    var dx = b.x - a.x;
+    var dy = b.y - a.y;
+    var len = Math.sqrt(dx * dx + dy * dy) || 1;
+    return { x: dx / len, y: dy / len };
+  }
+
+  function dist(a, b) {
+    var dx = b.x - a.x;
+    var dy = b.y - a.y;
+    return Math.sqrt(dx * dx + dy * dy);
+  }
+
+  function roundPath(points, radius) {
+    if (points.length < 2) return "";
+    var d = "M " + points[0].x + " " + points[0].y;
+    for (var i = 1; i < points.length - 1; i++) {
+      var prev = points[i - 1];
+      var cur = points[i];
+      var next = points[i + 1];
+      var v1 = norm(prev, cur);
+      var v2 = norm(cur, next);
+      var r = Math.min(radius, dist(prev, cur) / 2, dist(cur, next) / 2);
+      var start = { x: cur.x - v1.x * r, y: cur.y - v1.y * r };
+      var end = { x: cur.x + v2.x * r, y: cur.y + v2.y * r };
+      d += " L " + start.x.toFixed(1) + " " + start.y.toFixed(1);
+      d += " Q " + cur.x + " " + cur.y + " " + end.x.toFixed(1) + " " + end.y.toFixed(1);
+    }
+    var last = points[points.length - 1];
+    d += " L " + last.x + " " + last.y;
+    return d;
+  }
+
+  function makeNode(step) {
+    var node = document.createElement("button");
+    node.type = "button";
+    node.className = "node" + (step.branch ? " is-branch" : "");
+    node.dataset.id = step.id;
+    node.setAttribute("aria-label", step.version + "，" + step.short);
+
+    var dot = document.createElement("span");
+    dot.className = "dot";
+
+    var label = document.createElement("span");
+    label.className = "label";
+    var b = document.createElement("b");
+    b.textContent = step.version;
+    var small = document.createElement("small");
+    small.textContent = step.short;
+    label.appendChild(b);
+    label.appendChild(small);
+
+    node.appendChild(dot);
+    node.appendChild(label);
+    node.style.left = step.x + "px";
+
+    node.addEventListener("mouseenter", function () { openTip(step, node); });
+    node.addEventListener("focus", function () { openTip(step, node); });
+    node.addEventListener("mouseleave", closeTip);
+    node.addEventListener("blur", closeTip);
+    node.addEventListener("click", function () {
+      openTip(step, node);
+      node.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
+    });
+
+    canvas.appendChild(node);
+    nodeEls[step.id] = node;
+    return node;
+  }
+
+  STEPS.forEach(makeNode);
+
+  /* ── 布局：高度自适应，横向固定 ──────────────────── */
+
+  function layout() {
+    var height = Math.max(460, canvas.clientHeight || scroller.clientHeight);
+    var baseY = Math.round(height * 0.36);
+    var raisedY = Math.round(height * 0.16);
+    var branchY = Math.round(height * 0.66);
+
+    yById.v100 = baseY;
+    yById.v110 = baseY;
+    yById.gh = baseY;
+    yById.local = raisedY;
+    yById.v120 = branchY;
+
+    STEPS.forEach(function (step) {
+      var el = nodeEls[step.id];
+      var y = yById[step.id];
+      el.style.top = y + "px";
+      el.classList.toggle("is-above", step.id === "gh" || step.id === "local");
+    });
+
+    mainRail.setAttribute("d", roundPath([
+      { x: 96, y: baseY },
+      { x: 900, y: baseY },
+      { x: 1030, y: raisedY },
+      { x: 1100, y: raisedY }
+    ], 46));
+
+    branchRail.setAttribute("d", roundPath([
+      { x: 1100, y: raisedY },
+      { x: 1160, y: branchY },
+      { x: 1520, y: branchY }
+    ], 42));
+
+    mergeRail.setAttribute("d", "M 1530 " + branchY + " L 1575 " + branchY);
+
+    ticks.textContent = "";
+    addTick(92, baseY, "2026-10-25", "start", -28);
+    addTick(1578, branchY, "现在", "end", 26);
+  }
+
+  function addTick(x, y, label, anchor, dy) {
+    var line = document.createElementNS("http://www.w3.org/2000/svg", "line");
+    line.setAttribute("x1", x);
+    line.setAttribute("y1", y - 14);
+    line.setAttribute("x2", x);
+    line.setAttribute("y2", y + 14);
+    line.setAttribute("class", "tickmark");
+    ticks.appendChild(line);
+
+    var text = document.createElementNS("http://www.w3.org/2000/svg", "text");
+    text.setAttribute("x", x);
+    text.setAttribute("y", y + dy);
+    text.setAttribute("text-anchor", anchor || "start");
+    text.setAttribute("font-size", "11");
+    text.setAttribute("fill", "#8f8169");
+    text.textContent = label;
+    ticks.appendChild(text);
+  }
+
+  /* ── 悬停详情 ──────────────────────────────────── */
+
+  function openTip(step, node) {
+    activeId = step.id;
+    Object.keys(nodeEls).forEach(function (id) {
+      nodeEls[id].classList.toggle("is-active", id === step.id);
+    });
+
+    tipVersion.textContent = step.version;
+    tipState.textContent = step.state;
+    tipState.className = "state is-" + step.stateKind;
+    tipSub.textContent = step.date + " · " + step.sub;
+
+    tipList.textContent = "";
+    step.details.forEach(function (text) {
+      var li = document.createElement("li");
+      li.textContent = text;
+      tipList.appendChild(li);
+    });
+
+    tipFoot.textContent = "";
+    step.foot.forEach(function (text) {
+      var span = document.createElement("span");
+      if (/^[0-9a-f]{7}$/.test(text)) {
+        var code = document.createElement("code");
+        code.textContent = text;
+        span.appendChild(code);
+      } else {
+        span.textContent = text;
+      }
+      tipFoot.appendChild(span);
+    });
+
+    tip.classList.add("is-open");
+    tip.setAttribute("aria-hidden", "false");
+    positionTip(node);
+  }
+
+  function positionTip(node) {
+    var rect = node.getBoundingClientRect();
+    var width = 340;
+    var height = tip.offsetHeight || 220;
+    var left = rect.left + rect.width / 2 - width / 2;
+    left = Math.max(16, Math.min(window.innerWidth - width - 16, left));
+    var above = rect.top > height + 24;
+    var top = above ? rect.top - height - 16 : rect.bottom + 16;
+    top = Math.max(12, Math.min(window.innerHeight - height - 12, top));
+    tip.style.left = left + "px";
+    tip.style.top = top + "px";
+  }
+
+  function closeTip() {
+    tip.classList.remove("is-open");
+    tip.setAttribute("aria-hidden", "true");
+    Object.keys(nodeEls).forEach(function (id) {
+      nodeEls[id].classList.remove("is-active");
+    });
+  }
+
+  document.addEventListener("keydown", function (event) {
+    if (event.key === "Escape") closeTip();
+    if (event.key === "ArrowRight") {
+      scroller.scrollLeft += 120;
+      event.preventDefault();
+    }
+    if (event.key === "ArrowLeft") {
+      scroller.scrollLeft -= 120;
+      event.preventDefault();
+    }
+  });
+
+  /* ── 横向拖动 / 滚轮 ───────────────────────────── */
+
+  var drag = { on: false, startX: 0, startScroll: 0, moved: false };
+
+  scroller.addEventListener("pointerdown", function (event) {
+    if (event.button !== 0) return;
+    drag.on = true;
+    drag.moved = false;
+    drag.startX = event.clientX;
+    drag.startScroll = scroller.scrollLeft;
+    scroller.classList.add("is-dragging");
+  });
+
+  window.addEventListener("pointermove", function (event) {
+    if (!drag.on) return;
+    var dx = event.clientX - drag.startX;
+    if (Math.abs(dx) > 4) drag.moved = true;
+    if (drag.moved) {
+      scroller.scrollLeft = drag.startScroll - dx;
+      event.preventDefault();
+    }
+  });
+
+  window.addEventListener("pointerup", function () {
+    drag.on = false;
+    scroller.classList.remove("is-dragging");
+  });
+
+  scroller.addEventListener("wheel", function (event) {
+    if (event.shiftKey || Math.abs(event.deltaY) > Math.abs(event.deltaX)) {
+      scroller.scrollLeft += event.deltaY;
+      if (!event.shiftKey) event.preventDefault();
+    }
+  }, { passive: false });
+
+  /* ── 进度条 ────────────────────────────────────── */
+
+  function updateProgress() {
+    var max = scroller.scrollWidth - scroller.clientWidth;
+    var ratio = max > 0 ? scroller.scrollLeft / max : 0;
+    var visible = scroller.clientWidth / scroller.scrollWidth;
+    var width = Math.max(10, visible * 100);
+    progressBar.style.width = width + "%";
+    progressBar.style.marginLeft = (ratio * (100 - width)) + "%";
+    scrollPercent.textContent = Math.round(ratio * 100) + "%";
+  }
+
+  scroller.addEventListener("scroll", updateProgress);
+  window.addEventListener("resize", function () {
+    layout();
+    updateProgress();
+    if (tip.classList.contains("is-open") && activeId) {
+      positionTip(nodeEls[activeId]);
+    }
+  });
+
+  layout();
+  updateProgress();
+})();
+</script>
+</body>
+</html>
