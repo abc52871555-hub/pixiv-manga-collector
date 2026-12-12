@@ -33,12 +33,18 @@
     depLog: $('#depLog'),
     autoLoginHint: $('#autoLoginHint'),
     inspectLocalBtn: $('#inspectLocalBtn'),
-    localDialog: $('#localDialog'),
-    localClose: $('#localClose'),
-    localDrop: $('#localDrop'),
-    localFile: $('#localFile'),
-    localPick: $('#localPick'),
-    localResults: $('#localResults'),
+    inputDialog: $('#inputDialog'),
+    inputClose: $('#inputClose'),
+    inputRescan: $('#inputRescan'),
+    inputOpen: $('#inputOpen'),
+    inputPickTemp: $('#inputPickTemp'),
+    inputTempFile: $('#inputTempFile'),
+    inputStatus: $('#inputStatus'),
+    inputFilters: $('#inputFilters'),
+    inputSearch: $('#inputSearch'),
+    inputList: $('#inputList'),
+    inputDetail: $('#inputDetail'),
+    inputRootPath: $('#inputRootPath'),
     singleIdInput: $('#singleIdInput'),
     singleExtractBtn: $('#singleExtractBtn'),
     singleNote: $('#singleNote'),
@@ -967,20 +973,28 @@
     }, attempt === 0 ? 800 : 1500);
   }
 
-  /* ── 本地图片检查（不限于 Pixiv） ─────────────────── */
+  /* ── 输入文件夹：扫描本地图片，标出 AI 痕迹 ───────── */
 
-  function openLocalDialog() {
-    if (!els.localDialog) return;
-    if (typeof els.localDialog.showModal === 'function') els.localDialog.showModal();
-    else els.localDialog.setAttribute('open', '');
+  function inputState() {
+    if (!state.input) {
+      state.input = { items: [], filter: 'all', query: '', selected: '', busy: false, root: '' };
+    }
+    return state.input;
   }
 
-  function closeLocalDialog() {
-    if (!els.localDialog) return;
+  function openInputDialog() {
+    if (!els.inputDialog) return;
+    if (typeof els.inputDialog.showModal === 'function') els.inputDialog.showModal();
+    else els.inputDialog.setAttribute('open', '');
+    loadInputScan(false);
+  }
+
+  function closeInputDialog() {
+    if (!els.inputDialog) return;
     try {
-      els.localDialog.close();
+      els.inputDialog.close();
     } catch {
-      els.localDialog.removeAttribute('open');
+      els.inputDialog.removeAttribute('open');
     }
   }
 
@@ -1007,105 +1021,347 @@
     return data;
   }
 
-  function appendLocalLine(parent, label, value) {
-    if (value === undefined || value === null || value === '') return;
-    const line = document.createElement('p');
-    line.textContent = `${label}：${value}`;
-    parent.appendChild(line);
-  }
-
-  function renderLocalResult(container, result, file) {
-    container.textContent = '';
-    const head = document.createElement('div');
-    head.className = 'local-result-head';
-    const name = document.createElement('span');
-    name.className = 'local-result-name';
-    name.textContent = result.filename || file.name;
-    const verdict = document.createElement('span');
-    verdict.className = 'local-verdict';
-    if (result.damaged) {
-      verdict.classList.add('is-bad');
-      verdict.textContent = '文件损坏';
-    } else if (result.has_ai_markers) {
-      verdict.classList.add('is-hit');
-      verdict.textContent = '检出 AI 痕迹';
-    } else {
-      verdict.classList.add('is-clean');
-      verdict.textContent = result.has_metadata ? '有元数据，无 AI 痕迹' : '无元数据';
+  async function loadInputScan(force) {
+    const st = inputState();
+    if (st.busy) return;
+    st.busy = true;
+    if (els.inputStatus) {
+      els.inputStatus.textContent = force ? '正在重新扫描…' : '正在扫描…';
+      delete els.inputStatus.dataset.tone;
     }
-    head.append(name, verdict);
-    container.appendChild(head);
-    appendLocalLine(container, '格式 / 体积', `${result.format || '未知'} · ${humanBytes(result.bytes || file.size)}`);
-    appendLocalLine(container, '证据', result.evidence || '（没有找到可读的证据文本）');
-    const markers = Array.isArray(result.generation_markers) ? result.generation_markers : [];
-    if (markers.length) {
-      const tags = document.createElement('div');
-      tags.className = 'local-tags';
-      markers.slice(0, 14).forEach((marker) => {
-        const chip = document.createElement('span');
-        chip.textContent = marker;
-        tags.appendChild(chip);
-      });
-      container.appendChild(tags);
-    }
-    const fields = result.fields && typeof result.fields === 'object' ? Object.keys(result.fields) : [];
-    if (fields.length) {
-      const detail = document.createElement('div');
-      detail.className = 'local-fields';
-      detail.textContent = `字段（${fields.length}）：${fields.slice(0, 12).join(' · ')}`;
-      container.appendChild(detail);
-    }
-    const notes = Array.isArray(result.notes) ? result.notes : [];
-    if (notes.length) {
-      const note = document.createElement('p');
-      note.textContent = `提示：${notes.slice(0, 3).join('；')}`;
-      container.appendChild(note);
-    }
-  }
-
-  async function inspectLocalFiles(fileList) {
-    const files = Array.from(fileList || []);
-    if (!files.length || !els.localResults) return;
-    for (const file of files) {
-      const card = document.createElement('div');
-      card.className = 'local-result';
-      const pending = document.createElement('p');
-      pending.textContent = `正在检查 ${file.name}…`;
-      card.appendChild(pending);
-      els.localResults.prepend(card);
-      try {
-        const data = await uploadLocalImage(file);
-        renderLocalResult(card, data, file);
-      } catch (err) {
-        card.textContent = '';
-        const line = document.createElement('p');
-        line.textContent = `${file.name}：${err.message}`;
-        card.appendChild(line);
+    try {
+      const data = await api(`/api/input/scan${force ? '?force=1' : ''}`);
+      st.items = Array.isArray(data.items) ? data.items : [];
+      st.root = data.root || '';
+      st.meta = {
+        count: Number(data.count) || 0,
+        ai: Number(data.ai_count) || 0,
+        failed: Number(data.failed_count) || 0,
+        ms: Number(data.elapsed_ms) || 0,
+        truncated: Boolean(data.truncated),
+      };
+      if (els.inputRootPath) {
+        els.inputRootPath.textContent = st.root ? `扫描目录：${st.root}` : '';
       }
+      renderInputFilters();
+      renderInputList();
+      if (els.inputStatus) {
+        const parts = [`${st.meta.count} 张`];
+        parts.push(st.meta.ai ? `${st.meta.ai} 张有 AI 痕迹` : '没有 AI 痕迹');
+        if (st.meta.failed) parts.push(`${st.meta.failed} 张读不了`);
+        const msText = st.meta.ms >= 1 ? `${st.meta.ms} ms` : '<1 ms（缓存）';
+        els.inputStatus.textContent = `${parts.join(' · ')}（${msText}）`
+          + (st.meta.truncated ? ' · 只扫了前 400 张' : '');
+      }
+    } catch (err) {
+      if (els.inputStatus) {
+        els.inputStatus.textContent = `扫描失败：${err.message}`;
+        els.inputStatus.dataset.tone = 'error';
+      }
+      showToast(err.message, 'error');
+    } finally {
+      st.busy = false;
     }
   }
 
-  function bindLocalInspector() {
-    if (!els.localDialog) return;
-    els.inspectLocalBtn.addEventListener('click', openLocalDialog);
-    els.localClose.addEventListener('click', closeLocalDialog);
-    els.localPick.addEventListener('click', () => els.localFile.click());
-    els.localFile.addEventListener('change', () => {
-      inspectLocalFiles(els.localFile.files);
-      els.localFile.value = '';
+  function inputCounts() {
+    const st = inputState();
+    const counts = { all: st.items.length, ai: 0, clean: 0, failed: 0 };
+    st.items.forEach((item) => {
+      if (!item.ok) counts.failed += 1;
+      else if (item.has_ai) counts.ai += 1;
+      else counts.clean += 1;
     });
-    els.localDrop.addEventListener('dragover', (ev) => {
-      ev.preventDefault();
-      els.localDrop.classList.add('is-over');
+    return counts;
+  }
+
+  function renderInputFilters() {
+    if (!els.inputFilters) return;
+    const counts = inputCounts();
+    els.inputFilters.querySelectorAll('button[data-filter]').forEach((button) => {
+      const key = button.dataset.filter;
+      button.classList.toggle('is-active', key === inputState().filter);
+      const badge = button.querySelector('b');
+      if (badge) badge.textContent = String(counts[key] ?? 0);
     });
-    els.localDrop.addEventListener('dragleave', () => els.localDrop.classList.remove('is-over'));
-    els.localDrop.addEventListener('drop', (ev) => {
-      ev.preventDefault();
-      els.localDrop.classList.remove('is-over');
-      if (ev.dataTransfer && ev.dataTransfer.files) inspectLocalFiles(ev.dataTransfer.files);
+  }
+
+  function inputVisibleItems() {
+    const st = inputState();
+    const query = st.query.trim().toLowerCase();
+    return st.items.filter((item) => {
+      if (st.filter === 'ai' && !(item.ok && item.has_ai)) return false;
+      if (st.filter === 'clean' && !(item.ok && !item.has_ai)) return false;
+      if (st.filter === 'failed' && item.ok) return false;
+      if (query
+        && !(item.name || '').toLowerCase().includes(query)
+        && !(item.rel || '').toLowerCase().includes(query)) return false;
+      return true;
     });
-    els.localDialog.addEventListener('click', (ev) => {
-      if (ev.target === els.localDialog) closeLocalDialog();
+  }
+
+  function renderInputList() {
+    if (!els.inputList) return;
+    const items = inputVisibleItems();
+    els.inputList.textContent = '';
+    if (!items.length) {
+      const empty = document.createElement('p');
+      empty.className = 'hint input-empty';
+      empty.textContent = inputState().items.length
+        ? '没有符合筛选条件的图片'
+        : '输入文件夹里还没有图片。把 png / jpg / webp 放进「输入」文件夹，再点「重新扫描」。';
+      els.inputList.appendChild(empty);
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    items.forEach((item) => frag.appendChild(inputRow(item)));
+    els.inputList.appendChild(frag);
+  }
+
+  function inputRow(item) {
+    const st = inputState();
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'input-row';
+    if (st.selected === item.rel) row.classList.add('is-selected');
+    row.dataset.rel = item.rel;
+
+    const thumb = document.createElement('span');
+    thumb.className = 'input-thumb';
+    if (item.thumb && item.ok) {
+      const img = document.createElement('img');
+      img.loading = 'lazy';
+      img.alt = '';
+      img.src = item.thumb;
+      img.addEventListener('error', () => img.removeAttribute('src'));
+      thumb.appendChild(img);
+    } else {
+      thumb.textContent = '?';
+    }
+
+    const main = document.createElement('span');
+    main.className = 'input-row-main';
+    const name = document.createElement('span');
+    name.className = 'input-row-name';
+    name.textContent = item.name || item.rel;
+    const meta = document.createElement('span');
+    meta.className = 'input-row-meta';
+    const bits = [item.format || '未知格式'];
+    if (item.size) bits.push(humanBytes(item.size));
+    if (item.field_count) bits.push(`${item.field_count} 个字段`);
+    if (item.dir) bits.push(item.dir);
+    meta.textContent = bits.join(' · ');
+    main.append(name, meta);
+
+    const verdict = document.createElement('span');
+    verdict.className = 'input-verdict';
+    if (!item.ok) {
+      verdict.classList.add('is-bad');
+      verdict.textContent = '读不了';
+    } else if (item.has_ai) {
+      verdict.classList.add('is-ai');
+      verdict.textContent = 'AI';
+    } else {
+      verdict.textContent = '无';
+    }
+
+    row.append(thumb, main, verdict);
+    row.addEventListener('click', () => selectInputItem(item));
+    return row;
+  }
+
+  async function selectInputItem(item) {
+    inputState().selected = item.rel;
+    renderInputList();
+    if (!els.inputDetail) return;
+    els.inputDetail.textContent = '';
+    const loading = document.createElement('p');
+    loading.className = 'hint';
+    loading.textContent = '正在深扫（含 LSB 隐写）…';
+    els.inputDetail.appendChild(loading);
+    try {
+      const data = await api(`/api/input/detail?p=${encodeURIComponent(item.rel)}`);
+      renderInputDetail(data, item);
+    } catch (err) {
+      els.inputDetail.textContent = '';
+      const line = document.createElement('p');
+      line.className = 'hint';
+      line.textContent = `读取失败：${err.message}`;
+      els.inputDetail.appendChild(line);
+    }
+  }
+
+  function detailLine(parent, label, value) {
+    if (value === undefined || value === null || value === '') return;
+    const p = document.createElement('p');
+    p.className = 'input-detail-line';
+    const strong = document.createElement('b');
+    strong.textContent = `${label}：`;
+    p.append(strong, document.createTextNode(String(value)));
+    parent.appendChild(p);
+  }
+
+  function renderInputDetail(data, item) {
+    if (!els.inputDetail) return;
+    els.inputDetail.textContent = '';
+    const head = document.createElement('div');
+    head.className = 'input-detail-head';
+    const title = document.createElement('h3');
+    title.textContent = data.filename || item.name || item.rel;
+    const chip = document.createElement('span');
+    chip.className = 'input-verdict';
+    if (!data.ok) {
+      chip.classList.add('is-bad');
+      chip.textContent = '读不了';
+    } else if (data.has_ai_markers) {
+      chip.classList.add('is-ai');
+      chip.textContent = '检出 AI 痕迹';
+    } else if (data.has_metadata) {
+      chip.textContent = '有元数据，无 AI 痕迹';
+    } else {
+      chip.textContent = '无元数据';
+    }
+    head.append(title, chip);
+    els.inputDetail.appendChild(head);
+
+    const metaRow = document.createElement('p');
+    metaRow.className = 'input-detail-meta';
+    metaRow.textContent = [
+      data.format || '未知格式',
+      data.bytes || data.size ? humanBytes(data.bytes || data.size) : '',
+      data.elapsed_ms ? `${data.elapsed_ms} ms` : '',
+      data.damaged ? '文件损坏' : '',
+    ].filter(Boolean).join(' · ');
+    els.inputDetail.appendChild(metaRow);
+
+    if (data.error) detailLine(els.inputDetail, '错误', data.error);
+    detailLine(els.inputDetail, '证据', data.evidence || '（没有找到可读的证据文本）');
+
+    const markers = Array.isArray(data.generation_markers) ? data.generation_markers : [];
+    if (markers.length) {
+      const wrap = document.createElement('div');
+      wrap.className = 'input-detail-tags';
+      markers.forEach((marker) => {
+        const tag = document.createElement('span');
+        tag.textContent = marker;
+        wrap.appendChild(tag);
+      });
+      els.inputDetail.appendChild(wrap);
+    }
+
+    const fields = data.fields && typeof data.fields === 'object' ? data.fields : {};
+    const keys = Object.keys(fields);
+    if (keys.length) {
+      const box = document.createElement('details');
+      box.className = 'input-fields';
+      box.open = keys.length <= 6;
+      const summary = document.createElement('summary');
+      summary.textContent = `全部字段（${keys.length}）`;
+      box.appendChild(summary);
+      keys.forEach((key) => {
+        const value = fields[key];
+        const line = document.createElement('p');
+        const k = document.createElement('b');
+        k.textContent = `${key}：`;
+        const v = document.createElement('span');
+        v.textContent = typeof value === 'string' ? value : JSON.stringify(value);
+        line.append(k, v);
+        box.appendChild(line);
+      });
+      els.inputDetail.appendChild(box);
+    }
+
+    const notes = Array.isArray(data.notes) ? data.notes : [];
+    if (notes.length) {
+      const box = document.createElement('details');
+      box.className = 'input-notes';
+      const summary = document.createElement('summary');
+      summary.textContent = `解析提示（${notes.length}）`;
+      box.appendChild(summary);
+      notes.forEach((note) => {
+        const line = document.createElement('p');
+        line.textContent = note;
+        box.appendChild(line);
+      });
+      els.inputDetail.appendChild(box);
+    }
+
+    const actions = document.createElement('div');
+    actions.className = 'input-detail-actions';
+    const openBtn = document.createElement('a');
+    openBtn.className = 'btn btn-outline btn-sm';
+    openBtn.textContent = '看原图';
+    openBtn.href = data.file || item.file || '#';
+    openBtn.target = '_blank';
+    openBtn.rel = 'noopener noreferrer';
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'btn btn-quiet btn-sm';
+    copyBtn.textContent = '复制 JSON';
+    copyBtn.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(JSON.stringify(data, null, 2));
+        showToast('完整数据已复制');
+      } catch {
+        showToast('复制失败，浏览器不允许访问剪贴板', 'error');
+      }
+    });
+    actions.append(openBtn, copyBtn);
+    els.inputDetail.appendChild(actions);
+  }
+
+  async function inspectTempFile(file) {
+    if (!file) return;
+    inputState().selected = '';
+    renderInputList();
+    els.inputDetail.textContent = '';
+    const loading = document.createElement('p');
+    loading.className = 'hint';
+    loading.textContent = `正在检查临时文件 ${file.name}…`;
+    els.inputDetail.appendChild(loading);
+    try {
+      const data = await uploadLocalImage(file);
+      renderInputDetail(data, { name: file.name, rel: file.name, file: '' });
+      detailLine(els.inputDetail, '说明', '临时检查，没有写进输入文件夹');
+    } catch (err) {
+      els.inputDetail.textContent = '';
+      const line = document.createElement('p');
+      line.className = 'hint';
+      line.textContent = `检查失败：${err.message}`;
+      els.inputDetail.appendChild(line);
+    }
+  }
+
+  function bindInputFolder() {
+    if (!els.inputDialog) return;
+    els.inspectLocalBtn.addEventListener('click', openInputDialog);
+    els.inputClose.addEventListener('click', closeInputDialog);
+    els.inputRescan.addEventListener('click', () => loadInputScan(true));
+    els.inputOpen.addEventListener('click', async () => {
+      try {
+        await api('/api/open-output', { method: 'POST', body: { kind: 'input' } });
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+    els.inputPickTemp.addEventListener('click', () => els.inputTempFile.click());
+    els.inputTempFile.addEventListener('change', () => {
+      inspectTempFile(els.inputTempFile.files && els.inputTempFile.files[0]);
+      els.inputTempFile.value = '';
+    });
+    els.inputFilters.addEventListener('click', (ev) => {
+      const button = ev.target.closest('button[data-filter]');
+      if (!button) return;
+      inputState().filter = button.dataset.filter;
+      renderInputFilters();
+      renderInputList();
+    });
+    els.inputSearch.addEventListener('input', () => {
+      inputState().query = els.inputSearch.value || '';
+      renderInputList();
+    });
+    els.inputDialog.addEventListener('click', (ev) => {
+      if (ev.target === els.inputDialog) closeInputDialog();
     });
   }
 
@@ -4931,7 +5187,7 @@
     bindStopAll();
     bindBrowseViewer();
     bindBrowseWindow();
-    bindLocalInspector();
+    bindInputFolder();
     bindSingleExtract();
     if (els.installDepsBtn) els.installDepsBtn.addEventListener('click', installMissingDeps);
     if (els.recheckDepsBtn) els.recheckDepsBtn.addEventListener('click', loadCapabilities);

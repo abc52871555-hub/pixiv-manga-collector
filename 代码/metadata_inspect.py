@@ -1824,7 +1824,7 @@ def _detect_format(head):
     return "unknown"
 
 
-def _inspect(path):
+def _inspect(path, deep=True):
     if not isinstance(path, (str, bytes, os.PathLike)):
         return _error_result("", "unknown", "path 参数必须是 str 或 os.PathLike")
 
@@ -1882,8 +1882,9 @@ def _inspect(path):
     notes.extend(scan_notes)
 
     # PNG / WebP 追加 LSB/Alpha 隐写深扫（Pillow 缺失时自动降级为仅记录 note）
+    # deep=False 时跳过：批量扫目录要先"快"，LSB 解压是唯一的重活
     extra_markers = []
-    if fmt in ("png", "webp"):
+    if deep and fmt in ("png", "webp"):
         try:
             deep_fields, deep_markers = _lsb_deep_scan(data, fmt, notes)
         except Exception as exc:  # pragma: no cover - 深扫失败不影响文本块结果
@@ -1905,18 +1906,20 @@ def _inspect(path):
     )
 
 
-def inspect_image(path):
+def inspect_image(path, deep=True):
     """检查一张图片的文本元数据与 AI 生成残留。
 
     参数:
         path: 图片路径（str / bytes / os.PathLike）。
+        deep: 是否做 LSB/Alpha 隐写深扫。要解压压缩载荷，比较慢；
+            批量扫目录时先传 False 快速标出有没有痕迹，看详情再用 True。
 
     返回:
         dict，JSON 可序列化。``ok`` 为 False 时一定带有 ``error`` 字段；
         其他情况下结构见模块文档 / 项目说明。本函数不会抛出异常。
     """
     try:
-        return _inspect(path)
+        return _inspect(path, deep=deep)
     except Exception as exc:  # pragma: no cover - 最后一道防线
         return _error_result("", "unknown", "内部错误: %r" % (exc,))
 

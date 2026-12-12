@@ -3,10 +3,22 @@ __pycache__/
 *.py[cod]
 *.log
 logs/
-output/
 *.part
 
+# 输入 / 输出：目录结构提交，内容不提交
+输入/*
+!输入/.gitkeep
+输出/*
+!输出/.gitkeep
+
+# 旧布局兼容（老版本把数据放在代码旁边）
+output/
+input/
+
 # 本地配置与密钥（绝对不要提交）
+代码/pixiv_通行密钥.json
+代码/config.json
+代码/settings.json
 pixiv_通行密钥.json
 config.json
 settings.json

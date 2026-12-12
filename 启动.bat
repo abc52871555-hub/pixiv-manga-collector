@@ -1,6 +1,19 @@
 @echo off
+chcp 936 >nul
 title Pixiv Manga Collector
 cd /d "%~dp0"
+
+if not exist "代码\server.py" (
+  echo.
+  echo Cannot find 代码\server.py
+  echo Please keep the folder structure: 代码 / 输入 / 输出
+  echo.
+  pause
+  exit /b 1
+)
+
+if not exist "输入" mkdir "输入"
+if not exist "输出" mkdir "输出"
 
 where python >nul 2>nul
 if errorlevel 1 (
@@ -41,8 +54,10 @@ python -m pip install pywebview
 
 echo.
 echo Starting Pixiv Manga Collector at http://127.0.0.1:8765
+echo Code:   代码\        Input: 输入\        Output: 输出\
 echo The browser should open automatically.
 echo Close this window to stop the server.
 echo.
+cd /d "%~dp0代码"
 python server.py --open
 if errorlevel 1 pause

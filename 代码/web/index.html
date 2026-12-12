@@ -33,9 +33,9 @@
       <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 14.5a10 10 0 0 1 14 0"/><path d="M6 11.5a6 6 0 0 1 8 0"/><path d="M9 8.5a2 2 0 0 1 2 0"/><circle cx="10" cy="14" r="1"/></svg>
       线路测试
     </button>
-    <button class="btn btn-quiet" id="inspectLocalBtn" type="button" title="检查本地任意一张图片的元数据">
+    <button class="btn btn-quiet" id="inspectLocalBtn" type="button" title="扫描输入文件夹，看哪些图有 AI 痕迹">
       <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="4.5"/><path d="m12 12 4 4"/></svg>
-      查本地图
+      输入文件夹
     </button>
     <button class="btn btn-quiet" id="openOutputTop" type="button" title="打开输出文件夹">
       <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6.5A2.5 2.5 0 0 1 5.5 4h3l1.6 2H15a2.5 2.5 0 0 1 2.5 2.5v5A2.5 2.5 0 0 1 15 16H5.5A2.5 2.5 0 0 1 3 13.5Z"/></svg>
@@ -811,21 +811,39 @@
   </div>
 </div>
 
-<dialog class="key-dialog" id="localDialog" aria-labelledby="localTitle">
-  <div class="key-dialog-inner">
+<dialog class="key-dialog input-dialog" id="inputDialog" aria-labelledby="inputTitle">
+  <div class="key-dialog-inner input-inner">
     <div class="key-dialog-head">
-      <h2 id="localTitle">检查本地图片</h2>
-      <button class="icon-btn" id="localClose" type="button" aria-label="关闭本地图片检查">×</button>
+      <h2 id="inputTitle">输入文件夹</h2>
+      <button class="icon-btn" id="inputClose" type="button" aria-label="关闭输入文件夹">×</button>
     </div>
-    <p class="field-note">不限于 Pixiv 下载的图：把任意 AI 图或普通照片拖进来，查它有没有生成痕迹
+    <p class="field-note">把要检查的图放进 <b>输入</b> 文件夹，这里会列出来、快速标出有没有 AI 痕迹
       （PNG 文本块、EXIF/XMP、ComfyUI workflow、NovelAI 隐写等）。
-      <b>不需要登录、不联网</b>，图片只在内存里过一遍，用完立即删除。</p>
-    <div class="drop-zone" id="localDrop">
-      <input type="file" id="localFile" accept="image/*" multiple hidden>
-      <button class="btn btn-primary" id="localPick" type="button">选择图片</button>
-      <p class="hint">也可以把图片直接拖到这里；支持 png / jpg / webp / gif / bmp / avif，单张 ≤ 64 MB</p>
+      <b>不需要登录、不联网</b>，只读，不会改动或删除你的文件。</p>
+
+    <div class="input-toolbar">
+      <button class="btn btn-primary btn-sm" id="inputRescan" type="button">重新扫描</button>
+      <button class="btn btn-outline btn-sm" id="inputOpen" type="button">打开输入文件夹</button>
+      <button class="btn btn-quiet btn-sm" id="inputPickTemp" type="button">临时看一张（不入库）</button>
+      <input type="file" id="inputTempFile" accept="image/*" hidden>
+      <span class="scan-status" id="inputStatus" role="status" aria-live="polite"></span>
     </div>
-    <div class="local-results" id="localResults"></div>
+
+    <div class="input-filters" id="inputFilters">
+      <button type="button" data-filter="all" class="is-active">全部 <b>0</b></button>
+      <button type="button" data-filter="ai">有 AI 痕迹 <b>0</b></button>
+      <button type="button" data-filter="clean">无痕迹 <b>0</b></button>
+      <button type="button" data-filter="failed">读不了 <b>0</b></button>
+      <input id="inputSearch" type="search" placeholder="按文件名筛选" autocomplete="off">
+    </div>
+
+    <div class="input-body">
+      <div class="input-list" id="inputList"></div>
+      <div class="input-detail" id="inputDetail">
+        <p class="hint">点左边任意一张，看它的完整数据。</p>
+      </div>
+    </div>
+    <p class="field-note input-root-line" id="inputRootPath"></p>
   </div>
 </dialog>
 

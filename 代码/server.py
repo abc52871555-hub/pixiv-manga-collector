@@ -65,11 +65,23 @@ APP_VERSION = "1.2.0"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 WEB_DIR = os.path.join(BASE_DIR, "web")
-OUTPUT_DIR = os.path.join(BASE_DIR, "output")
+
+# 程序整体是一个文件夹，里面三块：代码 / 输入 / 输出。
+# 代码就是本文件所在目录；输入、输出在它旁边。
+# 也兼容老布局（server.py 直接放在根目录、数据在旁边的 output/）。
+APP_DIR = os.path.dirname(BASE_DIR)
+THREE_FOLDER_LAYOUT = os.path.basename(BASE_DIR) == "代码"
+_DATA_ROOT = APP_DIR if THREE_FOLDER_LAYOUT else BASE_DIR
+OUTPUT_DIR = os.environ.get("PIXIV_OUTPUT_DIR") or os.path.join(
+    _DATA_ROOT, "输出" if THREE_FOLDER_LAYOUT else "output"
+)
+INPUT_DIR = os.environ.get("PIXIV_INPUT_DIR") or os.path.join(
+    _DATA_ROOT, "输入" if THREE_FOLDER_LAYOUT else "input"
+)
 KEY_FILE_IN_DIR = os.path.join(BASE_DIR, "pixiv_通行密钥.json")
 CONFIG_FILE_IN_DIR = os.path.join(BASE_DIR, "config.json")
 SETTINGS_FILE_IN_DIR = os.path.join(BASE_DIR, "settings.json")
-LOG_DIR = os.path.join(BASE_DIR, "logs")
+LOG_DIR = os.path.join(OUTPUT_DIR, "logs")
 DESKTOP_KEY_PATH = os.path.join(
     os.path.expanduser("~"), "Desktop", "api", "pixiv_通行密钥.json"
 )
@@ -4491,6 +4503,12 @@ def api_config():
         "has_key": bool(token),
         "key_file": STATE.key_path or KEY_FILE_IN_DIR,
         "output_dir": STATE.output_dir,
+        "input_dir": INPUT_DIR,
+        "layout": {
+            "three_folders": THREE_FOLDER_LAYOUT,
+            "app_dir": APP_DIR if THREE_FOLDER_LAYOUT else BASE_DIR,
+            "code_dir": BASE_DIR,
+        },
         "version": APP_VERSION,
         "has_default_token": bool(token),
         "key_account": account,
@@ -5050,18 +5068,23 @@ def api_job_cancel(job_id):
 def api_open_output(payload):
     if not hasattr(os, "startfile"):
         raise PixivError("当前平台不支持自动打开文件夹（仅 Windows）", 400)
+    kind = str(payload.get("kind") or "output").strip().lower()
+    source_dir = STATE.output_dir if kind != "input" else INPUT_DIR
     subdir = str(payload.get("subdir") or "").strip()
-    target = os.path.abspath(os.path.join(STATE.output_dir, subdir)) if subdir else os.path.abspath(STATE.output_dir)
-    root = os.path.abspath(STATE.output_dir)
+    target = os.path.abspath(os.path.join(source_dir, subdir)) if subdir else os.path.abspath(source_dir)
+    root = os.path.abspath(source_dir)
     if not (target == root or target.lower().startswith(root.lower() + os.sep)):
         raise PixivError("非法的子目录", 400)
     if not os.path.isdir(target):
-        raise PixivError("目录不存在", 404)
+        try:
+            os.makedirs(target, exist_ok=True)
+        except OSError as exc:
+            raise PixivError(f"目录不存在：{exc}", 404) from exc
     try:
         os.startfile(target)  # type: ignore[attr-defined]
     except OSError as exc:
         raise PixivError(f"打开目录失败：{exc}", 500) from exc
-    return {"ok": True, "dir": target}
+    return {"ok": True, "dir": target, "kind": kind}
 
 
 def api_output_stats():
@@ -5821,6 +5844,24 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/capabilities":
             self._send_json(api_capabilities())
             return
+        if path == "/api/input/scan":
+            force = _bool((query.get("force") or ["0"])[0], False)
+            deep = _bool((query.get("deep") or ["0"])[0], False)
+            limit_raw = (query.get("limit") or [""])[0]
+            limit = _int(limit_raw, INPUT_SCAN_MAX_FILES) if limit_raw else INPUT_SCAN_MAX_FILES
+            self._send_json(api_input_scan(force=force, deep=deep, limit=limit))
+            return
+        if path == "/api/input/detail":
+            self._send_json(api_input_detail((query.get("p") or [""])[0]))
+            return
+        if path == "/api/input/thumb":
+            body, ctype = api_input_thumb((query.get("p") or [""])[0])
+            self._send_bytes(body, ctype, cache="private, max-age=120")
+            return
+        if path == "/api/input/file":
+            body, ctype = api_input_file((query.get("p") or [""])[0])
+            self._send_bytes(body, ctype, cache="private, max-age=600")
+            return
         match_deps = re.fullmatch(r"/api/deps/status/([A-Za-z0-9_-]+)", path)
         if match_deps:
             self._send_json(api_deps_status(match_deps.group(1)))
@@ -6284,6 +6325,252 @@ def api_inspect_local(filename, data):
     return result
 
 
+# ---------------------------------------------------------------------------
+# 输入文件夹：扫描本地图片，快速标出有没有 AI 痕迹
+# ---------------------------------------------------------------------------
+
+INPUT_SCAN_MAX_FILES = 400
+INPUT_SCAN_MAX_DEPTH = 4
+_INPUT_CACHE = {}          # rel -> (mtime, size, entry)
+_INPUT_CACHE_LOCK = threading.RLock()
+_INPUT_THUMB_CACHE = {}
+_INPUT_THUMB_LOCK = threading.RLock()
+INPUT_THUMB_SIZE = 360
+
+
+def input_root():
+    return os.path.abspath(INPUT_DIR)
+
+
+def _input_resolve(rel):
+    """把页面给的相对路径锁死在输入文件夹内。"""
+    text = str(rel or "").replace("\\", "/").strip().lstrip("/")
+    if not text:
+        raise PixivError("缺少文件路径", 400)
+    root = input_root()
+    full = os.path.abspath(os.path.join(root, text.replace("/", os.sep)))
+    if full != root and not full.lower().startswith(root.lower() + os.sep):
+        raise PixivError("路径越界", 400)
+    return full
+
+
+def _input_walk(limit=INPUT_SCAN_MAX_FILES):
+    """递归列出输入文件夹里的图片；深度、数量、隐藏文件都有上限。"""
+    root = input_root()
+    found = []
+    if not os.path.isdir(root):
+        return found
+    root_depth = root.rstrip(os.sep).count(os.sep)
+    for dirpath, dirnames, filenames in os.walk(root):
+        depth = dirpath.rstrip(os.sep).count(os.sep) - root_depth
+        if depth >= INPUT_SCAN_MAX_DEPTH:
+            dirnames[:] = []
+        dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+        for name in sorted(filenames):
+            if name.startswith("."):
+                continue
+            if os.path.splitext(name)[1].lower() not in ALLOWED_UPLOAD_EXT:
+                continue
+            full = os.path.join(dirpath, name)
+            found.append((os.path.relpath(full, root).replace(os.sep, "/"), full))
+            if len(found) >= limit:
+                return found
+    return found
+
+
+def _input_media_url(kind, rel):
+    """给 <img> 用的地址：带 ?k= 一过性 token（img 发不了自定义 header）。"""
+    return f"/api/input/{kind}?p=" + urllib.parse.quote(str(rel), safe="") + "&k=" + STATE.api_token
+
+
+def _input_entry(rel, full, deep):
+    """单个文件的检查结果（扫描列表用的精简版 + 详情用的完整版共用）。"""
+    try:
+        stat_info = os.stat(full)
+    except OSError as exc:
+        return {
+            "rel": rel,
+            "name": os.path.basename(rel),
+            "ok": False,
+            "error": f"无法访问：{exc}",
+            "has_ai": False,
+            "format": "",
+            "size": 0,
+        }
+    key = (stat_info.st_mtime, stat_info.st_size)
+    with _INPUT_CACHE_LOCK:
+        cached = _INPUT_CACHE.get(rel)
+    if cached and cached[0] == key and (cached[1].get("_deep") or not deep):
+        entry = dict(cached[1])
+        entry["cached"] = True
+        entry.pop("_deep", None)
+        return entry
+
+    result = _inspect_image(full, deep=deep) if _inspect_image else {}
+    result = dict(result or {})
+    entry = {
+        "rel": rel,
+        "name": os.path.basename(rel),
+        "dir": os.path.dirname(rel),
+        "size": int(stat_info.st_size),
+        "mtime": int(stat_info.st_mtime),
+        "thumb": _input_media_url("thumb", rel),
+        "file": _input_media_url("file", rel),
+        "ok": bool(result.get("ok")),
+        "error": str(result.get("error") or ""),
+        "format": str(result.get("format") or ""),
+        "has_ai": bool(result.get("has_ai_markers")),
+        "has_meta": bool(result.get("has_metadata")),
+        "damaged": bool(result.get("damaged")),
+        "markers": [str(m) for m in (result.get("generation_markers") or [])][:12],
+        "field_count": len(result.get("fields") or {}),
+        "evidence": str(result.get("evidence") or "")[:300],
+        "notes": [str(n) for n in (result.get("notes") or [])][:3],
+        "_deep": deep,
+    }
+    with _INPUT_CACHE_LOCK:
+        if len(_INPUT_CACHE) > 2000:
+            _INPUT_CACHE.clear()
+        _INPUT_CACHE[rel] = (key, dict(entry))
+    entry.pop("_deep", None)
+    return entry
+
+
+def api_input_scan(force=False, deep=False, limit=INPUT_SCAN_MAX_FILES):
+    """扫描输入文件夹：先快速标出哪些有 AI 痕迹，详情再按需深扫。"""
+    root = input_root()
+    if not os.path.isdir(root):
+        try:
+            os.makedirs(root, exist_ok=True)
+        except OSError as exc:
+            raise PixivError(f"无法创建输入文件夹：{exc}", 500) from exc
+    limit = _clamp_int(limit, 1, INPUT_SCAN_MAX_FILES, INPUT_SCAN_MAX_FILES)
+    started = time.time()
+    if force:
+        with _INPUT_CACHE_LOCK:
+            _INPUT_CACHE.clear()
+    files = _input_walk(limit + 1)
+    truncated = len(files) > limit
+    files = files[:limit]
+    items = [_input_entry(rel, full, deep) for rel, full in files]
+    # 有 AI 痕迹的排最前，其次是正常但无痕迹，最后是解析失败的
+    def sort_key(entry):
+        if not entry.get("ok"):
+            tier = 2
+        elif entry.get("has_ai"):
+            tier = 0
+        else:
+            tier = 1
+        return (tier, -int(entry.get("mtime") or 0), entry.get("rel") or "")
+    items.sort(key=sort_key)
+    ai_count = sum(1 for item in items if item.get("has_ai"))
+    return {
+        "ok": True,
+        "root": root,
+        "count": len(items),
+        "ai_count": ai_count,
+        "failed_count": sum(1 for item in items if not item.get("ok")),
+        "truncated": truncated,
+        "deep": bool(deep),
+        "elapsed_ms": int((time.time() - started) * 1000),
+        "items": items,
+    }
+
+
+def api_input_detail(rel):
+    """单个文件的完整数据（含 LSB 深扫、全部字段与提示）。"""
+    if _inspect_image is None:
+        raise PixivError("metadata_inspect.py 未加载，无法检查图片", 500)
+    full = _input_resolve(rel)
+    if not os.path.isfile(full):
+        raise PixivError("文件不存在", 404)
+    if os.path.getsize(full) > MAX_LOCAL_UPLOAD:
+        raise PixivError(
+            f"文件超过 {MAX_LOCAL_UPLOAD // (1024 * 1024)} MB，暂不支持深扫", 413
+        )
+    started = time.time()
+    result = dict(_inspect_image(full) or {})
+    result.update({
+        "rel": str(rel).replace("\\", "/").lstrip("/"),
+        "filename": os.path.basename(full),
+        "bytes": os.path.getsize(full),
+        "thumb": _input_media_url("thumb", str(rel)),
+        "file": _input_media_url("file", str(rel)),
+        "elapsed_ms": int((time.time() - started) * 1000),
+    })
+    return result
+
+
+def _input_thumb_path(full):
+    return (full, os.path.getmtime(full), os.path.getsize(full))
+
+
+def _load_pillow():
+    """Pillow 是可选依赖，用到时再导入。"""
+    try:
+        from PIL import Image  # noqa: PLC0415
+
+        return Image
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def api_input_thumb(rel):
+    """输入文件夹里的图片缩略图；没有 Pillow 就直接返回原图。"""
+    full = _input_resolve(rel)
+    if not os.path.isfile(full):
+        raise PixivError("文件不存在", 404)
+    try:
+        key = _input_thumb_path(full)
+    except OSError as exc:
+        raise PixivError(f"无法读取：{exc}", 404) from exc
+    with _INPUT_THUMB_LOCK:
+        cached = _INPUT_THUMB_CACHE.get(key)
+    if cached:
+        return cached
+    payload = None
+    Image = _load_pillow()
+    if Image is not None:
+        try:
+            with Image.open(full) as image:
+                image.thumbnail((INPUT_THUMB_SIZE, INPUT_THUMB_SIZE))
+                buffer = io.BytesIO()
+                image.convert("RGB").save(buffer, format="JPEG", quality=82)
+                payload = (buffer.getvalue(), "image/jpeg")
+        except Exception:  # noqa: BLE001 - 缩略图失败退回原图
+            payload = None
+    if payload is None:
+        try:
+            with open(full, "rb") as handle:
+                payload = (
+                    handle.read(),
+                    MIME_TYPES.get(os.path.splitext(full)[1].lower()) or "application/octet-stream",
+                )
+        except OSError as exc:
+            raise PixivError(f"无法读取：{exc}", 404) from exc
+    with _INPUT_THUMB_LOCK:
+        if len(_INPUT_THUMB_CACHE) > 400:
+            _INPUT_THUMB_CACHE.clear()
+        _INPUT_THUMB_CACHE[key] = payload
+    return payload
+
+
+def api_input_file(rel):
+    """原图字节（大图查看用）。"""
+    full = _input_resolve(rel)
+    if not os.path.isfile(full):
+        raise PixivError("文件不存在", 404)
+    if os.path.getsize(full) > MAX_LOCAL_UPLOAD:
+        raise PixivError("文件过大", 413)
+    try:
+        with open(full, "rb") as handle:
+            body = handle.read()
+    except OSError as exc:
+        raise PixivError(f"无法读取：{exc}", 404) from exc
+    ext = os.path.splitext(full)[1].lower()
+    return body, (MIME_TYPES.get(ext) or "application/octet-stream")
+
+
 def _probe_existing_instance(url):
     """探测端口上跑的是不是本程序；是就返回版本号，否则返回空字符串。"""
     try:
@@ -6335,6 +6622,7 @@ def main(argv=None):
 
     os.makedirs(WEB_DIR, exist_ok=True)
     os.makedirs(OUTPUT_DIR, exist_ok=True)
+    os.makedirs(INPUT_DIR, exist_ok=True)
     os.makedirs(LOG_DIR, exist_ok=True)
     STATE.output_dir = OUTPUT_DIR
     STATE.settings = load_settings()
