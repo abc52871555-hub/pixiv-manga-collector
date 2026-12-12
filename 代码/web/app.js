@@ -115,6 +115,26 @@
     browseCloseBtn: $('#browseCloseBtn'),
     browseRefreshBtn: $('#browseRefreshBtn'),
     browseRankingMode: $('#browseRankingMode'),
+    browseFilters: $('#browseFilters'),
+    browseOnlyNew: $('#browseOnlyNew'),
+    browseScanBtn: $('#browseScanBtn'),
+    browseClearScan: $('#browseClearScan'),
+    browseScanStatus: $('#browseScanStatus'),
+    browseTopBtn: $('#browseTopBtn'),
+    browseSentinel: $('#browseSentinel'),
+    browseMenu: $('#browseMenu'),
+    browseDetail: $('#browseDetail'),
+    bdTitle: $('#bdTitle'),
+    bdThumb: $('#bdThumb'),
+    bdThumbBtn: $('#bdThumbBtn'),
+    bdMeta: $('#bdMeta'),
+    bdVerdict: $('#bdVerdict'),
+    bdTags: $('#bdTags'),
+    bdView: $('#bdView'),
+    bdDownload: $('#bdDownload'),
+    bdPick: $('#bdPick'),
+    bdCopyTags: $('#bdCopyTags'),
+    bdClose: $('#bdClose'),
     browseViewer: $('#browseViewer'),    bvTitle: $('#bvTitle'),
     bvMeta: $('#bvMeta'),
     bvImg: $('#bvImg'),
@@ -3552,6 +3572,7 @@
   /* ── 逛逛：独立窗口的发现流 ─────────────────────── */
 
   const BROWSE_LIMIT = 24;
+  const BROWSE_SCAN_CHUNK = 8;
 
   function browseState() {
     if (!state.browse) {
@@ -3562,9 +3583,18 @@
         cursor: '',
         exhausted: false,
         busy: false,
+        filling: false,
         items: [],
         users: [],
         loaded: false,
+        filter: 'all',
+        onlyNew: false,
+        verdicts: {},
+        scanBusy: false,
+        scanTotal: 0,
+        scanDone: 0,
+        menuItem: null,
+        detailItem: null,
       };
     }
     return state.browse;
@@ -3574,11 +3604,12 @@
     if (!els.browseWindow) return;
     els.browseWindow.hidden = false;
     document.body.classList.add('browse-open');
-    const bs = browseState();
-    if (!bs.loaded) {
+    const browse = browseState();
+    if (!browse.loaded) {
       loadBrowse(true);
     } else {
       renderBrowseFeed();
+      updateBrowseScanUi();
     }
   }
 
@@ -3586,13 +3617,15 @@
     if (!els.browseWindow) return;
     els.browseWindow.hidden = true;
     document.body.classList.remove('browse-open');
+    hideBrowseMenu();
+    closeBrowseDetail();
     closeBrowseViewer();
   }
 
   function setBrowseSource(source, options = {}) {
-    const bs = browseState();
-    bs.source = source;
-    if (options.tag !== undefined) bs.tag = options.tag;
+    const browse = browseState();
+    browse.source = source;
+    if (options.tag !== undefined) browse.tag = options.tag;
     Array.from(els.browseSources.querySelectorAll('button')).forEach((button) => {
       button.classList.toggle('is-active', button.dataset.source === source);
     });
@@ -3628,8 +3661,8 @@
       chip.title = `按标签「${entry.tag}」浏览`;
       chip.dataset.tag = entry.tag;
       chip.addEventListener('click', () => {
-        const bs = browseState();
-        bs.tag = entry.tag;
+        const browse = browseState();
+        browse.tag = entry.tag;
         Array.from(els.browseTagRow.querySelectorAll('button')).forEach((button) => {
           button.classList.toggle('is-active', button.dataset.tag === entry.tag);
         });
@@ -3641,10 +3674,10 @@
   }
 
   async function loadBrowse(reset) {
-    const bs = browseState();
-    if (bs.busy) return;
-    if (!reset && bs.exhausted) return;
-    bs.busy = true;
+    const browse = browseState();
+    if (browse.busy) return;
+    if (!reset && browse.exhausted) return;
+    browse.busy = true;
     if (els.browseStatus) {
       els.browseStatus.textContent = reset ? '正在加载…' : '正在加载更多…';
     }
@@ -3653,63 +3686,148 @@
         method: 'POST',
         body: {
           mode: 'browse',
-          source: bs.source,
-          tag: bs.tag,
-          ranking_mode: bs.rankingMode,
+          source: browse.source,
+          tag: browse.tag,
+          ranking_mode: browse.rankingMode,
           limit: BROWSE_LIMIT,
           pages: 2,
-          cursor: reset ? '' : bs.cursor,
+          cursor: reset ? '' : browse.cursor,
         },
       });
       const incoming = Array.isArray(data.items) ? data.items : [];
       const incomingUsers = Array.isArray(data.users) ? data.users : [];
       if (reset) {
-        bs.items = [];
-        bs.users = [];
+        browse.items = [];
+        browse.users = [];
       }
-      const seenItems = new Set(bs.items.map((item) => item.id));
+      const seenItems = new Set(browse.items.map((item) => item.id));
       incoming.forEach((item) => {
         if (!seenItems.has(item.id)) {
           seenItems.add(item.id);
-          bs.items.push(item);
+          browse.items.push(item);
         }
       });
-      const seenUsers = new Set(bs.users.map((user) => user.id));
+      const seenUsers = new Set(browse.users.map((user) => user.id));
       incomingUsers.forEach((user) => {
         if (!seenUsers.has(user.id)) {
           seenUsers.add(user.id);
-          bs.users.push(user);
+          browse.users.push(user);
         }
       });
-      bs.cursor = data.next_cursor || '';
-      bs.exhausted = Boolean(data.exhausted);
-      bs.loaded = true;
+      browse.cursor = data.next_cursor || '';
+      browse.exhausted = Boolean(data.exhausted);
+      browse.loaded = true;
       renderBrowseFeed();
-      const count = bs.source === 'users' ? bs.users.length : bs.items.length;
-      const unit = bs.source === 'users' ? '位画师' : '个作品';
+      const count = browse.source === 'users' ? browse.users.length : browse.items.length;
+      const unit = browse.source === 'users' ? '位画师' : '个作品';
       if (els.browseStatus) {
         els.browseStatus.textContent = count
-          ? `已加载 ${count} ${unit}${bs.exhausted ? '（到底了）' : '，继续下滑看更多'}`
+          ? `已加载 ${count} ${unit}${browse.exhausted ? '（到底了）' : '，继续下滑看更多'}`
           : '没有内容，换一个入口试试';
       }
+      updateBrowseScanUi();
+      autoFillBrowse();
     } catch (err) {
       if (els.browseStatus) els.browseStatus.textContent = err.message;
       showToast(err.message, 'error');
     } finally {
-      bs.busy = false;
+      browse.busy = false;
       if (els.browseFootHint) {
-        els.browseFootHint.textContent = bs.exhausted ? '已经到底了' : '';
+        els.browseFootHint.textContent = browse.exhausted ? '已经到底了' : '';
+      }
+      if (els.browseMoreBtn) {
+        els.browseMoreBtn.hidden = browse.exhausted || !browse.items.length;
       }
     }
+  }
+
+  /** 内容不足一屏时自动继续加载，避免"没有滚动条所以永远不触发加载"。 */
+  function autoFillBrowse() {
+    const browse = browseState();
+    if (browse.filling || browse.busy || browse.exhausted) return;
+    if (!els.browseFeed) return;
+    const needMore = els.browseFeed.scrollHeight <= els.browseFeed.clientHeight + 40;
+    if (!needMore) return;
+    browse.filling = true;
+    setTimeout(() => {
+      browse.filling = false;
+      if (!browse.busy && !browse.exhausted) loadBrowse(false);
+    }, 120);
+  }
+
+  function browseBaseItems() {
+    const browse = browseState();
+    return browse.onlyNew
+      ? browse.items.filter((item) => !item.already_downloaded)
+      : browse.items;
+  }
+
+  function browseCounts() {
+    const base = browseBaseItems();
+    const counts = { all: base.length, ai: 0, clean: 0, unscanned: 0 };
+    base.forEach((item) => {
+      const verdict = browseState().verdicts[item.id];
+      if (!verdict) counts.unscanned += 1;
+      else if (verdict.ok && verdict.ai) counts.ai += 1;
+      else if (verdict.ok) counts.clean += 1;
+      else counts.unscanned += 1;
+    });
+    return counts;
+  }
+
+  function browseVisibleItems() {
+    const browse = browseState();
+    const base = browseBaseItems();
+    if (browse.filter === 'all') return base;
+    return base.filter((item) => {
+      const verdict = browse.verdicts[item.id];
+      if (browse.filter === 'ai') return Boolean(verdict && verdict.ok && verdict.ai);
+      if (browse.filter === 'clean') return Boolean(verdict && verdict.ok && !verdict.ai);
+      if (browse.filter === 'unscanned') return !verdict || !verdict.ok;
+      return true;
+    });
+  }
+
+  function renderBrowseFilters() {
+    if (!els.browseFilters) return;
+    const counts = browseCounts();
+    els.browseFilters.querySelectorAll('button[data-filter]').forEach((button) => {
+      const key = button.dataset.filter;
+      button.classList.toggle('is-active', key === browseState().filter);
+      const badge = button.querySelector('b');
+      if (badge) badge.textContent = String(counts[key] || 0);
+    });
+  }
+
+  function browseVerdictBadge(item) {
+    const verdict = browseState().verdicts[item.id];
+    if (!verdict) return null;
+    const badge = document.createElement('span');
+    if (!verdict.ok) {
+      badge.className = 'browse-badge is-failed';
+      badge.textContent = '扫描失败';
+      badge.title = verdict.error || '';
+    } else if (verdict.ai) {
+      badge.className = 'browse-badge is-ai';
+      badge.textContent = 'AI';
+      badge.title = (verdict.markers || []).join(' · ') || '检出 AI 痕迹';
+    } else {
+      badge.className = 'browse-badge is-clean';
+      badge.textContent = '无 AI';
+      badge.title = '第一页没有发现 AI 痕迹';
+    }
+    return badge;
   }
 
   function browseIllustCard(item) {
     const card = document.createElement('article');
     card.className = 'browse-card';
+    card.dataset.id = String(item.id);
+
     const thumb = document.createElement('button');
     thumb.type = 'button';
     thumb.className = 'browse-card-thumb';
-    thumb.title = '点开看大图';
+    thumb.title = '点开看大图（右键更多）';
     if (item.thumb_url) {
       const img = document.createElement('img');
       img.loading = 'lazy';
@@ -3731,7 +3849,10 @@
       badge.textContent = '已下载';
       thumb.appendChild(badge);
     }
+    const verdictBadge = browseVerdictBadge(item);
+    if (verdictBadge) thumb.appendChild(verdictBadge);
     thumb.addEventListener('click', () => openBrowseViewer(item));
+    thumb.addEventListener('dblclick', () => openBrowseViewer(item));
     card.appendChild(thumb);
 
     const body = document.createElement('div');
@@ -3753,17 +3874,15 @@
     pickBtn.type = 'button';
     pickBtn.className = 'btn btn-outline btn-sm';
     pickBtn.textContent = item.already_downloaded ? '已在库' : '加入下载列表';
-    pickBtn.addEventListener('click', () => {
-      const exists = state.items.some((entry) => entry.id === item.id);
-      if (!exists) state.items = state.items.concat([item]);
-      state.picked.set(item.id, true);
-      renderGrid();
-      updateDownloadButton();
-      showToast(`已加入下载列表：${item.title || item.id}`);
-    });
+    pickBtn.addEventListener('click', () => browsePickItem(item));
     actions.append(viewBtn, pickBtn);
     body.append(title, meta, actions);
     card.appendChild(body);
+
+    card.addEventListener('contextmenu', (event) => {
+      event.preventDefault();
+      showBrowseMenu(event.clientX, event.clientY, item);
+    });
     return card;
   }
 
@@ -3814,24 +3933,348 @@
 
   function renderBrowseFeed() {
     if (!els.browseFeed) return;
-    const bs = browseState();
+    const browse = browseState();
+    const scrollTop = els.browseFeed.scrollTop;
     els.browseFeed.textContent = '';
     const frag = document.createDocumentFragment();
-    if (bs.source === 'users') {
-      bs.users.forEach((user) => frag.appendChild(browseUserCard(user)));
+    if (browse.source === 'users') {
+      browse.users.forEach((user) => frag.appendChild(browseUserCard(user)));
     } else {
-      bs.items.forEach((item) => frag.appendChild(browseIllustCard(item)));
+      const visible = browseVisibleItems();
+      visible.forEach((item) => frag.appendChild(browseIllustCard(item)));
+      if (!visible.length && browse.items.length) {
+        const empty = document.createElement('p');
+        empty.className = 'hint browse-empty';
+        empty.textContent = browse.filter === 'unscanned'
+          ? '都扫过了，没有未扫描的作品'
+          : (browse.onlyNew
+            ? '没有符合筛选的作品（试试取消「只看未下载」）'
+            : '没有符合筛选的作品');
+        frag.appendChild(empty);
+      }
     }
     els.browseFeed.appendChild(frag);
-    if (els.browseMoreBtn) els.browseMoreBtn.hidden = bs.exhausted || !(bs.items.length || bs.users.length);
+    els.browseFeed.scrollTop = scrollTop;
+    renderBrowseFilters();
+    if (els.browseMoreBtn) {
+      els.browseMoreBtn.hidden = browse.exhausted || !(browse.items.length || browse.users.length);
+    }
   }
+
+  /* ── 扫描第一页 AI ─────────────────────────────── */
+
+  function browseScanCandidates() {
+    const browse = browseState();
+    const base = browseBaseItems();
+    return base.filter((item) => !browse.verdicts[item.id]);
+  }
+
+  function updateBrowseScanUi() {
+    const browse = browseState();
+    const candidates = browseScanCandidates();
+    if (els.browseScanBtn) {
+      els.browseScanBtn.disabled = browse.scanBusy || !candidates.length;
+      els.browseScanBtn.textContent = browse.scanBusy
+        ? `扫描中 ${browse.scanDone}/${browse.scanTotal}`
+        : (candidates.length ? `扫描第一页 AI（${candidates.length}）` : '已全部扫描');
+    }
+    if (els.browseClearScan) {
+      const hasVerdicts = Object.keys(browse.verdicts).length > 0;
+      els.browseClearScan.hidden = !hasVerdicts || browse.scanBusy;
+    }
+    if (!browse.scanBusy) {
+      const counts = browseCounts();
+      if (els.browseScanStatus && !els.browseScanStatus.textContent) {
+        els.browseScanStatus.textContent = counts.ai
+          ? `已标注 ${counts.ai} 个有 AI 痕迹`
+          : '';
+      }
+    }
+  }
+
+  function setBrowseScanStatus(text, tone) {
+    if (!els.browseScanStatus) return;
+    els.browseScanStatus.textContent = text || '';
+    if (tone) els.browseScanStatus.dataset.tone = tone;
+    else delete els.browseScanStatus.dataset.tone;
+  }
+
+  async function scanBrowseItems() {
+    const browse = browseState();
+    if (browse.scanBusy) return;
+    const targets = browseScanCandidates();
+    if (!targets.length) {
+      setBrowseScanStatus('没有需要扫描的作品', 'ok');
+      return;
+    }
+    browse.scanBusy = true;
+    browse.scanTotal = targets.length;
+    browse.scanDone = 0;
+    setBrowseScanStatus(`正在扫描 ${targets.length} 个作品的第一页…`);
+    updateBrowseScanUi();
+    let aiCount = 0;
+    let failCount = 0;
+    try {
+      for (let i = 0; i < targets.length; i += BROWSE_SCAN_CHUNK) {
+        const chunk = targets.slice(i, i + BROWSE_SCAN_CHUNK);
+        const data = await api('/api/browse/scan', {
+          method: 'POST',
+          body: { ids: chunk.map((item) => item.id) },
+        });
+        const results = data.results || {};
+        Object.keys(results).forEach((key) => {
+          const verdict = results[key];
+          browse.verdicts[Number(key)] = verdict;
+          if (verdict.ok && verdict.ai) aiCount += 1;
+          if (!verdict.ok) failCount += 1;
+        });
+        browse.scanDone += chunk.length;
+        const counts = browseCounts();
+        setBrowseScanStatus(
+          `扫描中 ${browse.scanDone}/${browse.scanTotal}：已发现 ${counts.ai} 个有 AI 痕迹`,
+        );
+        updateBrowseScanUi();
+        renderBrowseFeed();
+      }
+      const counts = browseCounts();
+      setBrowseScanStatus(
+        `扫描完成：${counts.ai} 个有 AI 痕迹${failCount ? `，${failCount} 个没扫成` : ''}`,
+        'ok',
+      );
+      if (aiCount && browse.filter === 'all') {
+        showToast(`发现 ${aiCount} 个有 AI 痕迹，可用「有 AI」筛选`);
+      }
+    } catch (err) {
+      setBrowseScanStatus(`扫描失败：${err.message}`, 'error');
+      showToast(err.message, 'error');
+    } finally {
+      browse.scanBusy = false;
+      updateBrowseScanUi();
+      renderBrowseFeed();
+    }
+  }
+
+  /* ── 右键菜单 ──────────────────────────────────── */
+
+  function hideBrowseMenu() {
+    if (els.browseMenu) {
+      els.browseMenu.hidden = true;
+      els.browseMenu.textContent = '';
+    }
+    browseState().menuItem = null;
+  }
+
+  function showBrowseMenu(x, y, item) {
+    hideBrowseMenu();
+    const browse = browseState();
+    browse.menuItem = item;
+    const menu = els.browseMenu;
+    const entries = [
+      { label: '看大图', run: () => openBrowseViewer(item) },
+      { label: '打开详细', run: () => openBrowseDetail(item) },
+      { sep: true },
+      { label: '下载这个作品', run: () => browseDownload(item), accent: true },
+      { label: item.already_downloaded ? '已在下载列表' : '加入下载列表', run: () => browsePickItem(item) },
+      { sep: true },
+      { label: '复制标签', run: () => browseCopyTags(item) },
+      { label: '复制作品链接', run: () => browseCopyText(`https://www.pixiv.net/artworks/${item.id}`, '作品链接已复制') },
+      { label: '复制作品 ID', run: () => browseCopyText(String(item.id), '作品 ID 已复制') },
+    ];
+    entries.forEach((entry) => {
+      if (entry.sep) {
+        const sep = document.createElement('div');
+        sep.className = 'browse-menu-sep';
+        menu.appendChild(sep);
+        return;
+      }
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = entry.label;
+      if (entry.accent) button.className = 'is-accent';
+      button.addEventListener('click', () => {
+        hideBrowseMenu();
+        entry.run();
+      });
+      menu.appendChild(button);
+    });
+    menu.hidden = false;
+    const rect = menu.getBoundingClientRect();
+    const left = Math.max(8, Math.min(window.innerWidth - rect.width - 8, x));
+    const top = Math.max(8, Math.min(window.innerHeight - rect.height - 8, y));
+    menu.style.left = left + 'px';
+    menu.style.top = top + 'px';
+  }
+
+  /* ── 详情弹窗 ──────────────────────────────────── */
+
+  function closeBrowseDetail() {
+    if (!els.browseDetail) return;
+    els.browseDetail.hidden = true;
+    browseState().detailItem = null;
+  }
+
+  async function openBrowseDetail(item) {
+    if (!els.browseDetail) return;
+    const browse = browseState();
+    browse.detailItem = item;
+    els.browseDetail.hidden = false;
+    if (els.bdTitle) els.bdTitle.textContent = item.title || `作品 ${item.id}`;
+    if (els.bdThumb) {
+      els.bdThumb.src = item.thumb_url || '/favicon.svg';
+    }
+    if (els.bdMeta) {
+      els.bdMeta.textContent = [
+        `${item.author && item.author.name ? item.author.name : '未知作者'}`,
+        `${Number(item.page_count) || 1} 页`,
+        `♥ ${Number(item.bookmarks) || 0}`,
+        item.already_downloaded ? '已下载' : '未下载',
+      ].join(' · ');
+    }
+    renderBrowseDetailVerdict(item);
+    if (els.bdTags) {
+      els.bdTags.textContent = '';
+      const tags = Array.isArray(item.tags) ? item.tags : [];
+      tags.slice(0, 24).forEach((tag) => {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.textContent = tag;
+        chip.title = `按标签「${tag}」搜索`;
+        chip.addEventListener('click', () => {
+          closeBrowseDetail();
+          closeBrowseWindow();
+          addTags([tag]);
+          setMode('tag');
+          scan();
+        });
+        els.bdTags.appendChild(chip);
+      });
+    }
+  }
+
+  function renderBrowseDetailVerdict(item) {
+    if (!els.bdVerdict) return;
+    els.bdVerdict.textContent = '';
+    const verdict = browseState().verdicts[item.id];
+    const chip = document.createElement('span');
+    chip.className = 'v-chip';
+    if (!verdict) {
+      chip.classList.add('is-failed');
+      chip.textContent = '未扫描';
+      els.bdVerdict.appendChild(chip);
+      const hint = document.createElement('span');
+      hint.textContent = ' 点「扫描第一页 AI」后会标出结果';
+      els.bdVerdict.appendChild(hint);
+      return;
+    }
+    if (!verdict.ok) {
+      chip.classList.add('is-failed');
+      chip.textContent = '扫描失败';
+      els.bdVerdict.appendChild(chip);
+      els.bdVerdict.appendChild(document.createTextNode(verdict.error || ''));
+      return;
+    }
+    chip.classList.add(verdict.ai ? 'is-ai' : 'is-clean');
+    chip.textContent = verdict.ai ? '检出 AI 痕迹' : '未发现 AI 痕迹';
+    els.bdVerdict.appendChild(chip);
+    els.bdVerdict.appendChild(document.createTextNode(
+      verdict.ai ? (verdict.evidence || '') : '第一页没有命中生成痕迹',
+    ));
+    const markers = Array.isArray(verdict.markers) ? verdict.markers : [];
+    if (markers.length) {
+      const wrap = document.createElement('div');
+      wrap.className = 'v-markers';
+      markers.forEach((marker) => {
+        const tag = document.createElement('span');
+        tag.textContent = marker;
+        wrap.appendChild(tag);
+      });
+      els.bdVerdict.appendChild(wrap);
+    }
+  }
+
+  /* ── 动作：加入列表 / 下载 / 复制 ───────────────── */
+
+  function browsePickItem(item) {
+    const exists = state.items.some((entry) => entry.id === item.id);
+    if (!exists) state.items = state.items.concat([item]);
+    state.picked.set(item.id, true);
+    renderGrid();
+    updateDownloadButton();
+    showToast(`已加入下载列表：${item.title || item.id}`);
+  }
+
+  async function browseDownload(item) {
+    if (!state.connected) {
+      showToast('请先连接账号', 'error');
+      return;
+    }
+    if (state.jobId) {
+      showToast('已有下载任务在跑，先等它结束', 'error');
+      return;
+    }
+    try {
+      const data = await api('/api/download', {
+        method: 'POST',
+        body: {
+          items: [{
+            id: item.id,
+            title: item.title,
+            page_count: item.page_count,
+            type: item.type,
+            x_restrict: item.x_restrict,
+            bookmarks: item.bookmarks,
+            tags: item.tags,
+            thumb_url: item.thumb_url,
+            author: item.author,
+          }],
+          concurrency: Number(els.concurrencyInput.value) || 4,
+          pages_limit: Number(els.pagesSelect.value) || 0,
+          skip_existing: els.skipExisting.checked,
+        },
+      });
+      closeBrowseWindow();
+      state.jobId = data.job_id;
+      els.dock.dataset.state = 'running';
+      els.openOutputBtn.hidden = true;
+      els.cancelBtn.hidden = false;
+      els.retryFailedBtn.hidden = true;
+      els.sparkNote.hidden = true;
+      els.logWrap.hidden = false;
+      state.sparkPoints = [];
+      resetProgress(1);
+      showToast(`开始下载：${item.title || item.id}`);
+      pollJob();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  }
+
+  async function browseCopyText(text, okMessage) {
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast(okMessage || '已复制');
+    } catch {
+      showToast('复制失败，浏览器不允许访问剪贴板', 'error');
+    }
+  }
+
+  function browseCopyTags(item) {
+    const tags = Array.isArray(item.tags) ? item.tags : [];
+    if (!tags.length) {
+      showToast('这个作品没有标签', 'error');
+      return;
+    }
+    browseCopyText(tags.join(' '), `已复制 ${tags.length} 个标签`);
+  }
+
+  /* ── 绑定 ──────────────────────────────────────── */
 
   function bindBrowseWindow() {
     if (!els.browseWindow) return;
     els.browseCloseBtn.addEventListener('click', closeBrowseWindow);
     els.browseRefreshBtn.addEventListener('click', () => loadBrowse(true));
-    els.browseSources.addEventListener('click', (ev) => {
-      const button = ev.target.closest('button[data-source]');
+    els.browseSources.addEventListener('click', (event) => {
+      const button = event.target.closest('button[data-source]');
       if (!button) return;
       if (button.dataset.source === browseState().source && browseState().loaded) return;
       setBrowseSource(button.dataset.source);
@@ -3841,15 +4284,113 @@
       loadBrowse(true);
     });
     els.browseMoreBtn.addEventListener('click', () => loadBrowse(false));
+
+    els.browseFilters.addEventListener('click', (event) => {
+      const button = event.target.closest('button[data-filter]');
+      if (!button) return;
+      browseState().filter = button.dataset.filter;
+      renderBrowseFeed();
+    });
+    els.browseOnlyNew.addEventListener('change', () => {
+      browseState().onlyNew = els.browseOnlyNew.checked;
+      renderBrowseFeed();
+      updateBrowseScanUi();
+      autoFillBrowse();
+    });
+    els.browseScanBtn.addEventListener('click', scanBrowseItems);
+    if (els.browseClearScan) {
+      els.browseClearScan.addEventListener('click', () => {
+        browseState().verdicts = {};
+        setBrowseScanStatus('已清空扫描结果');
+        renderBrowseFeed();
+        updateBrowseScanUi();
+      });
+    }
+
+    // 滚动到底自动加载（观察哨兵 + 滚动兜底），并显示回到顶部
     els.browseFeed.addEventListener('scroll', () => {
       const feed = els.browseFeed;
+      if (els.browseTopBtn) {
+        els.browseTopBtn.hidden = feed.scrollTop < 400;
+      }
       if (feed.scrollTop + feed.clientHeight < feed.scrollHeight - 500) return;
       loadBrowse(false);
     });
-    document.addEventListener('keydown', (ev) => {
+    if (els.browseTopBtn) {
+      els.browseTopBtn.addEventListener('click', () => {
+        els.browseFeed.scrollTo({ top: 0, behavior: 'smooth' });
+      });
+    }
+    if (typeof IntersectionObserver === 'function' && els.browseSentinel) {
+      const observer = new IntersectionObserver((entries) => {
+        entries.forEach((entry) => {
+          if (entry.isIntersecting) loadBrowse(false);
+        });
+      }, { root: els.browseWindow, rootMargin: '600px' });
+      observer.observe(els.browseSentinel);
+    }
+
+    // 右键菜单 / 详情关闭
+    document.addEventListener('click', (event) => {
+      if (!els.browseMenu || els.browseMenu.hidden) return;
+      if (!els.browseMenu.contains(event.target)) hideBrowseMenu();
+    });
+    document.addEventListener('scroll', hideBrowseMenu, true);
+    if (els.browseDetail) {
+      els.browseDetail.addEventListener('click', (event) => {
+        if (event.target === els.browseDetail) closeBrowseDetail();
+      });
+    }
+    if (els.bdClose) els.bdClose.addEventListener('click', closeBrowseDetail);
+    if (els.bdView) {
+      els.bdView.addEventListener('click', () => {
+        const item = browseState().detailItem;
+        if (item) {
+          closeBrowseDetail();
+          openBrowseViewer(item);
+        }
+      });
+    }
+    if (els.bdThumbBtn) {
+      els.bdThumbBtn.addEventListener('click', () => {
+        const item = browseState().detailItem;
+        if (item) {
+          closeBrowseDetail();
+          openBrowseViewer(item);
+        }
+      });
+    }
+    if (els.bdDownload) {
+      els.bdDownload.addEventListener('click', () => {
+        const item = browseState().detailItem;
+        if (item) browseDownload(item);
+      });
+    }
+    if (els.bdPick) {
+      els.bdPick.addEventListener('click', () => {
+        const item = browseState().detailItem;
+        if (item) browsePickItem(item);
+      });
+    }
+    if (els.bdCopyTags) {
+      els.bdCopyTags.addEventListener('click', () => {
+        const item = browseState().detailItem;
+        if (item) browseCopyTags(item);
+      });
+    }
+
+    document.addEventListener('keydown', (event) => {
       if (!els.browseWindow || els.browseWindow.hidden) return;
-      if (ev.key === 'Escape' && (!state.browseViewer || els.browseViewer.hidden)) {
-        closeBrowseWindow();
+      if (event.key === 'Escape') {
+        if (els.browseMenu && !els.browseMenu.hidden) {
+          hideBrowseMenu();
+          return;
+        }
+        if (els.browseDetail && !els.browseDetail.hidden) {
+          closeBrowseDetail();
+          return;
+        }
+        if (!state.browseViewer || els.browseViewer.hidden) closeBrowseWindow();
       }
     });
   }

@@ -2025,6 +2025,157 @@ def api_illust_peek(illust_id):
 
 
 # ---------------------------------------------------------------------------
+# 逛逛：扫描作品第一页的 AI 痕迹
+# ---------------------------------------------------------------------------
+
+BROWSE_SCAN_MAX = 20
+BROWSE_SCAN_CACHE = {}          # work_id -> 结果（进程内，图片内容不会变）
+BROWSE_SCAN_LOCK = threading.RLock()
+_BROWSE_SCAN_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="browse-scan")
+
+
+def _scan_fetch_bytes(url, timeout=20):
+    """下载一页原图（用于扫描），有大小上限。"""
+    session = build_http_session()
+    try:
+        response = session.get(url, headers=IMG_HEADERS, timeout=(8, timeout), stream=True)
+    except requests.RequestException as exc:
+        raise PixivError(f"下载失败：{exc}", 502) from exc
+    try:
+        if response.status_code != 200:
+            raise PixivError(f"下载失败：HTTP {response.status_code}", 502)
+        content_type = str(response.headers.get("Content-Type") or "")
+        if content_type and not content_type.startswith("image/"):
+            raise PixivError(f"返回的不是图片（{content_type}）", 502)
+        chunks = []
+        total = 0
+        for chunk in response.iter_content(65536):
+            if not chunk:
+                continue
+            total += len(chunk)
+            if total > MAX_LOCAL_UPLOAD:
+                raise PixivError("图片过大，已跳过", 413)
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        response.close()
+
+
+def _scan_and_inspect(work_id, url):
+    """下载 + 解包元数据（含 LSB 深扫），返回精简结论。"""
+    data = _scan_fetch_bytes(url)
+    suffix = os.path.splitext(urllib.parse.urlsplit(url).path)[1].lower() or ".png"
+    if suffix not in ALLOWED_UPLOAD_EXT:
+        suffix = ".png"
+    fd, temp_path = tempfile.mkstemp(prefix="browse-scan-", suffix=suffix)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+        result = dict(_inspect_image(temp_path) or {})
+    finally:
+        _silent_remove(temp_path)
+    return {
+        "id": work_id,
+        "ok": bool(result.get("ok")),
+        "ai": bool(result.get("has_ai_markers")),
+        "markers": [str(m) for m in (result.get("generation_markers") or [])][:10],
+        "evidence": str(result.get("evidence") or "")[:200],
+        "field_count": len(result.get("fields") or {}),
+        "damaged": bool(result.get("damaged")),
+        "bytes": len(data),
+        "error": str(result.get("error") or ""),
+    }
+
+
+def api_browse_scan(payload):
+    """给"逛逛"里已加载的作品扫描第一页：有 AI 痕迹就标出来。
+
+    结果按作品 ID 缓存，重复扫同一批是秒回。
+    """
+    if _inspect_image is None:
+        raise PixivError("metadata_inspect.py 未加载，无法扫描", 500)
+    ids = parse_ids(payload.get("ids"))[:BROWSE_SCAN_MAX]
+    if not ids:
+        raise PixivError("请提供要扫描的作品 ID", 400)
+    if not STATE.client.refresh_token and STATE.key_data.get("refresh_token"):
+        STATE.client.refresh_token = STATE.key_data["refresh_token"]
+
+    started = time.time()
+    results = {}
+    pending = []
+    with BROWSE_SCAN_LOCK:
+        for work_id in ids:
+            cached = BROWSE_SCAN_CACHE.get(work_id)
+            if cached:
+                entry = dict(cached)
+                entry["cached"] = True
+                results[str(work_id)] = entry
+            else:
+                pending.append(work_id)
+
+    # 第一段：串行拿详情（API 客户端不是线程安全的），收集第一页地址
+    urls = {}
+    for work_id in pending:
+        try:
+            detail = STATE.client.illust_detail(work_id, budget=ApiBudget(2))
+        except PixivError as exc:
+            results[str(work_id)] = {
+                "id": work_id, "ok": False, "ai": False, "error": exc.message,
+            }
+            continue
+        pages = build_pages(detail)
+        if not pages:
+            results[str(work_id)] = {
+                "id": work_id, "ok": False, "ai": False, "error": "没有可下载的页面",
+            }
+            continue
+        if str(pages[0].get("kind") or "") == "ugoira" or str(
+            get(detail, "type", default="") or ""
+        ).lower() == "ugoira":
+            results[str(work_id)] = {
+                "id": work_id, "ok": False, "ai": False, "error": "动图（ugoira）跳过",
+            }
+            continue
+        url = str(pages[0].get("original") or pages[0].get("fallback") or "")
+        if not url:
+            results[str(work_id)] = {
+                "id": work_id, "ok": False, "ai": False, "error": "没有原图地址",
+            }
+            continue
+        urls[work_id] = url
+
+    # 第二段：并行下载 + 检查
+    if urls:
+        futures = {
+            _BROWSE_SCAN_POOL.submit(_scan_and_inspect, work_id, url): work_id
+            for work_id, url in urls.items()
+        }
+        for future in as_completed(futures):
+            work_id = futures[future]
+            try:
+                results[str(work_id)] = future.result()
+            except Exception as exc:  # noqa: BLE001 - 单个失败不影响整批
+                results[str(work_id)] = {
+                    "id": work_id, "ok": False, "ai": False, "error": str(exc),
+                }
+
+    with BROWSE_SCAN_LOCK:
+        for key, value in results.items():
+            if value.get("ok"):
+                BROWSE_SCAN_CACHE[int(key)] = {k: v for k, v in value.items() if k != "cached"}
+        if len(BROWSE_SCAN_CACHE) > 2000:
+            BROWSE_SCAN_CACHE.clear()
+
+    return {
+        "ok": True,
+        "results": results,
+        "scanned": len(urls),
+        "skipped": len(ids) - len(urls),
+        "elapsed_ms": int((time.time() - started) * 1000),
+    }
+
+
+# ---------------------------------------------------------------------------
 # 预览：只取指定作品
 # ---------------------------------------------------------------------------
 
@@ -5954,6 +6105,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/preview":
             self._send_json(do_preview(self._read_json()))
+            return
+        if path == "/api/browse/scan":
+            self._send_json(api_browse_scan(self._read_json()))
             return
         if path == "/api/stop-all":
             self._send_json(api_stop_all())
