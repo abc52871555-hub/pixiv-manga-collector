@@ -865,6 +865,78 @@ class PixivClient:
 
     # -- 具体接口 ----------------------------------------------------------
 
+    def api_post(self, url, data=None, budget=None, timeout=30):
+        """带限速 / 重试 / 自动续期的 POST（收藏、关注这类写操作）。
+
+        和 api_get 同样的重试与 401 续期逻辑，只是把参数放在表单体里。
+        """
+        if budget is not None:
+            budget.take()
+        if not str(url).startswith("http"):
+            url = API_BASE + str(url)
+
+        last_error = ""
+        refreshed = False
+        for attempt in range(4):
+            self.ensure_token()
+            self._throttle()
+            try:
+                resp = self.session.post(
+                    url, data=data or {}, headers=self._api_headers(), timeout=timeout
+                )
+            except self.RETRYABLE_ERRORS as exc:
+                last_error = f"网络错误：{exc}"
+                if attempt < 3:
+                    time.sleep(0.8 * (2 ** attempt))
+                    continue
+                raise PixivError(last_error, 502) from exc
+            except requests.RequestException as exc:
+                raise PixivError(f"请求无法完成：{exc}", 502) from exc
+
+            if resp.status_code == 200:
+                try:
+                    return resp.json()
+                except ValueError:
+                    return {}
+
+            if resp.status_code == 401 and not refreshed:
+                refreshed = True
+                with self._lock:
+                    self.access_token = ""
+                self.ensure_token()
+                continue
+
+            message = _extract_error(resp)
+            last_error = f"HTTP {resp.status_code}：{message}"
+            if resp.status_code in (429, 500, 502, 503, 504) and attempt < 3:
+                wait = self._retry_delay(resp, attempt)
+                if wait is None:
+                    raise PixivError(
+                        f"{last_error}（服务端要求等待超过 {int(self.MAX_RETRY_WAIT)} 秒，已放弃重试）",
+                        resp.status_code,
+                    )
+                time.sleep(wait)
+                continue
+            raise PixivError(last_error, resp.status_code if resp.status_code >= 400 else 502)
+
+        raise PixivError(last_error or "请求失败", 502)
+
+    def illust_bookmark_add(self, illust_id, restrict="public", budget=None):
+        """收藏作品到 Pixiv（restrict: public / private）。"""
+        return self.api_post(
+            "/v2/illust/bookmark/add",
+            data={"illust_id": int(illust_id), "restrict": restrict},
+            budget=budget,
+        )
+
+    def user_follow_add(self, user_id, restrict="public", budget=None):
+        """关注画师（restrict: public / private）。"""
+        return self.api_post(
+            "/v1/user/follow/add",
+            data={"user_id": int(user_id), "restrict": restrict},
+            budget=budget,
+        )
+
     def search_illust(self, word, sort="date_desc", budget=None, page_url=None):
         """搜索插画/漫画。page_url 用于翻页（直接 GET 返回的 next_url）。"""
         if page_url:
@@ -2279,6 +2351,46 @@ def api_browse_scan(payload):
         "skipped": len(ids) - len(urls),
         "elapsed_ms": int((time.time() - started) * 1000),
     }
+
+
+def clear_browse_scan_cache():
+    """启动时清空上次的逛逛扫描结果缓存。"""
+    with BROWSE_SCAN_LOCK:
+        count = len(BROWSE_SCAN_CACHE)
+        BROWSE_SCAN_CACHE.clear()
+    return count
+
+
+def _ensure_client_token():
+    if not STATE.client.refresh_token and STATE.key_data.get("refresh_token"):
+        STATE.client.refresh_token = STATE.key_data["refresh_token"]
+    if not STATE.client.refresh_token:
+        raise PixivError("尚未连接 Pixiv，请先填写 refresh_token", 401)
+    STATE.client.ensure_token()
+
+
+def api_bookmark(payload):
+    """收藏作品到 Pixiv（公开 / 私密），收藏后能在 P 站收藏夹里看到。"""
+    work_id = _int(payload.get("id") or payload.get("illust_id"), 0)
+    if work_id <= 0:
+        raise PixivError("作品 ID 无效", 400)
+    restrict = "private" if str(payload.get("restrict") or "").lower() == "private" else "public"
+    _ensure_client_token()
+    STATE.client.illust_bookmark_add(work_id, restrict=restrict, budget=ApiBudget(2))
+    safe_print(f"[收藏] 作品 {work_id} → {restrict}", flush=True)
+    return {"ok": True, "id": work_id, "restrict": restrict}
+
+
+def api_user_follow(payload):
+    """关注画师（公开 / 私密），关注后能在 P 站的关注列表里看到。"""
+    user_id = _int(payload.get("user_id") or payload.get("id"), 0)
+    if user_id <= 0:
+        raise PixivError("画师 ID 无效", 400)
+    restrict = "private" if str(payload.get("restrict") or "").lower() == "private" else "public"
+    _ensure_client_token()
+    STATE.client.user_follow_add(user_id, restrict=restrict, budget=ApiBudget(2))
+    safe_print(f"[关注] 画师 {user_id} → {restrict}", flush=True)
+    return {"ok": True, "user_id": user_id, "restrict": restrict}
 
 
 # ---------------------------------------------------------------------------
@@ -6273,6 +6385,12 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/browse/scan":
             self._send_json(api_browse_scan(self._read_json()))
             return
+        if path == "/api/bookmark":
+            self._send_json(api_bookmark(self._read_json()))
+            return
+        if path == "/api/user/follow":
+            self._send_json(api_user_follow(self._read_json()))
+            return
         if path == "/api/stop-all":
             self._send_json(api_stop_all())
             return
@@ -6946,6 +7064,9 @@ def main(argv=None):
     STATE.settings = load_settings()
     apply_current_network()
     _init_library_index()
+    # 每次启动都清空逛逛的扫描结果，避免看到上次的旧标记
+    cleared_scans = clear_browse_scan_cache()
+    safe_print(f"[逛逛] 已清空上次的扫描缓存（{cleared_scans} 条）", flush=True)
 
     key_path, key_data = load_key_file(args.key_file)
     url = f"http://127.0.0.1:{args.port}"

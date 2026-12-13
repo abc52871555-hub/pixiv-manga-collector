@@ -796,6 +796,11 @@
       <span class="check-box" aria-hidden="true"></span>
       <span>只看 AI 标签</span>
     </label>
+    <label class="check browse-only-new" title="边逛边自动扫描新加载作品的第一页">
+      <input type="checkbox" id="browseAutoScan" checked>
+      <span class="check-box" aria-hidden="true"></span>
+      <span>自动扫描</span>
+    </label>
     <button class="btn btn-outline btn-sm" id="browseScanBtn" type="button">扫描第一页残留</button>
     <button class="btn btn-quiet btn-sm" id="browseClearScan" type="button" hidden>清空扫描结果</button>
     <span class="hint" id="browseScanStatus" role="status" aria-live="polite"></span>
@@ -840,6 +845,8 @@
           <button class="btn btn-primary btn-sm" id="bdView" type="button">看大图</button>
           <button class="btn btn-outline btn-sm" id="bdDownload" type="button">下载这个作品</button>
           <button class="btn btn-outline btn-sm" id="bdPick" type="button">加入下载列表</button>
+          <button class="btn btn-outline btn-sm" id="bdBookmark" type="button">收藏到 P 站</button>
+          <button class="btn btn-outline btn-sm" id="bdFollow" type="button">关注作者</button>
           <button class="btn btn-quiet btn-sm" id="bdCopyTags" type="button">复制标签</button>
         </div>
       </div>

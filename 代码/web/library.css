@@ -596,6 +596,14 @@ body.browse-open {
   color: var(--paper-bright);
 }
 
+.browse-badge.is-marked {
+  left: auto;
+  right: 6px;
+  top: 30px;
+  background: #b5812f;
+  color: var(--paper-bright);
+}
+
 .browse-badge.is-ai {
   top: auto;
   bottom: 6px;

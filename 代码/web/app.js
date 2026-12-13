@@ -129,6 +129,9 @@
     browseJobText: $('#browseJobText'),
     browseJobBar: $('#browseJobBar'),
     browseJobStop: $('#browseJobStop'),
+    browseAutoScan: $('#browseAutoScan'),
+    bdBookmark: $('#bdBookmark'),
+    bdFollow: $('#bdFollow'),
     bdTitle: $('#bdTitle'),
     bdThumb: $('#bdThumb'),
     bdThumbBtn: $('#bdThumbBtn'),
@@ -3604,6 +3607,11 @@
         jobId: '',
         jobTimer: null,
         jobItem: null,
+        autoScan: true,
+        scanQueue: [],
+        scanWorker: false,
+        bookmarked: {},
+        followed: {},
       };
     }
     return state.browse;
@@ -3698,6 +3706,8 @@
     const browse = browseState();
     if (browse.busy) return;
     if (!reset && browse.exhausted) return;
+    // 上一次刚失败：别让滚动/哨兵连着重试，给 5 秒冷却
+    if (!reset && browse.lastErrorAt && Date.now() - browse.lastErrorAt < 5000) return;
     browse.busy = true;
     if (els.browseStatus) {
       els.browseStatus.textContent = reset ? '正在加载…' : '正在加载更多…';
@@ -3720,6 +3730,7 @@
       if (reset) {
         browse.items = [];
         browse.users = [];
+        browse.scanQueue = [];
       }
       const seenItems = new Set(browse.items.map((item) => item.id));
       incoming.forEach((item) => {
@@ -3747,9 +3758,15 @@
           : '没有内容，换一个入口试试';
       }
       updateBrowseScanUi();
+      scheduleAutoScan();
       autoFillBrowse();
     } catch (err) {
-      if (els.browseStatus) els.browseStatus.textContent = err.message;
+      browse.lastErrorAt = Date.now();
+      if (els.browseStatus) {
+        els.browseStatus.textContent = state.connected
+          ? err.message
+          : `还没连上 Pixiv：${err.message}`;
+      }
       showToast(err.message, 'error');
     } finally {
       browse.busy = false;
@@ -3877,6 +3894,12 @@
       const badge = document.createElement('span');
       badge.className = 'browse-badge is-local';
       badge.textContent = '已下载';
+      thumb.appendChild(badge);
+    }
+    if (browseState().bookmarked[item.id]) {
+      const badge = document.createElement('span');
+      badge.className = 'browse-badge is-marked';
+      badge.textContent = '已收藏';
       thumb.appendChild(badge);
     }
     const verdictBadge = browseVerdictBadge(item);
@@ -4035,6 +4058,24 @@
     else delete els.browseScanStatus.dataset.tone;
   }
 
+  async function scanBrowseChunk(items) {
+    const browse = browseState();
+    const data = await api('/api/browse/scan', {
+      method: 'POST',
+      body: { ids: items.map((item) => item.id) },
+    });
+    const results = data.results || {};
+    let ai = 0;
+    let failed = 0;
+    Object.keys(results).forEach((key) => {
+      const verdict = results[key];
+      browse.verdicts[Number(key)] = verdict;
+      if (verdict.ok && verdict.ai) ai += 1;
+      if (!verdict.ok) failed += 1;
+    });
+    return { ai, failed, handled: items.length };
+  }
+
   async function scanBrowseItems() {
     const browse = browseState();
     if (browse.scanBusy) return;
@@ -4053,17 +4094,9 @@
     try {
       for (let i = 0; i < targets.length; i += BROWSE_SCAN_CHUNK) {
         const chunk = targets.slice(i, i + BROWSE_SCAN_CHUNK);
-        const data = await api('/api/browse/scan', {
-          method: 'POST',
-          body: { ids: chunk.map((item) => item.id) },
-        });
-        const results = data.results || {};
-        Object.keys(results).forEach((key) => {
-          const verdict = results[key];
-          browse.verdicts[Number(key)] = verdict;
-          if (verdict.ok && verdict.ai) aiCount += 1;
-          if (!verdict.ok) failCount += 1;
-        });
+        const stats = await scanBrowseChunk(chunk);
+        aiCount += stats.ai;
+        failCount += stats.failed;
         browse.scanDone += chunk.length;
         const counts = browseCounts();
         setBrowseScanStatus(
@@ -4090,6 +4123,86 @@
     }
   }
 
+  /* ── 自动扫描：边逛边扫，可关闭 ─────────────────── */
+
+  function browseAutoScanEnabled() {
+    return Boolean(browseState().autoScan);
+  }
+
+  function scheduleAutoScan() {
+    const browse = browseState();
+    if (!browse.autoScan) return;
+    const pending = browseScanCandidates();
+    if (!pending.length) return;
+    const queued = new Set(browse.scanQueue);
+    pending.forEach((item) => {
+      if (!queued.has(item.id)) browse.scanQueue.push(item.id);
+    });
+    if (!browse.scanWorker) runAutoScanWorker();
+  }
+
+  async function runAutoScanWorker() {
+    const browse = browseState();
+    browse.scanWorker = true;
+    let failed = 0;
+    try {
+      while (browse.scanQueue.length) {
+        if (!browse.autoScan) {
+          browse.scanQueue = [];
+          break;
+        }
+        if (browse.scanBusy) {
+          // 手动扫描在跑，让路，等它结束
+          await new Promise((resolve) => setTimeout(resolve, 800));
+          continue;
+        }
+        const ids = browse.scanQueue.splice(0, BROWSE_SCAN_CHUNK);
+        const items = ids
+          .map((id) => browse.items.find((item) => item.id === id))
+          .filter(Boolean);
+        if (!items.length) continue;
+        try {
+          const stats = await scanBrowseChunk(items);
+          failed += stats.failed;
+          const counts = browseCounts();
+          setBrowseScanStatus(
+            `自动扫描中：已扫 ${Object.keys(browse.verdicts).length} 个，发现 ${counts.ai} 个有数据残留`,
+          );
+          renderBrowseFeed();
+        } catch (err) {
+          setBrowseScanStatus(`自动扫描失败：${err.message}`, 'error');
+          break;
+        }
+      }
+      if (browse.autoScan) {
+        const counts = browseCounts();
+        setBrowseScanStatus(
+          `自动扫描完成：${counts.ai} 个有数据残留${failed ? `，${failed} 个没扫成` : ''}`,
+          'ok',
+        );
+      }
+      updateBrowseScanUi();
+    } finally {
+      browse.scanWorker = false;
+    }
+  }
+
+  function setBrowseAutoScan(enabled) {
+    const browse = browseState();
+    browse.autoScan = Boolean(enabled);
+    if (els.browseAutoScan) els.browseAutoScan.checked = browse.autoScan;
+    try {
+      localStorage.setItem('pixiv-browse-autoscan', browse.autoScan ? '1' : '0');
+    } catch { /* 隐私模式忽略 */ }
+    if (browse.autoScan) {
+      scheduleAutoScan();
+    } else {
+      browse.scanQueue = [];
+      setBrowseScanStatus('自动扫描已关闭');
+    }
+    updateBrowseScanUi();
+  }
+
   /* ── 右键菜单 ──────────────────────────────────── */
 
   function hideBrowseMenu() {
@@ -4111,6 +4224,10 @@
       { sep: true },
       { label: '下载这个作品', run: () => browseDownload(item), accent: true },
       { label: item.already_downloaded ? '已在下载列表' : '加入下载列表', run: () => browsePickItem(item) },
+      { sep: true },
+      { label: '收藏到 P 站（公开）', run: () => browseBookmark(item, 'public'), accent: true },
+      { label: '收藏（私密）', run: () => browseBookmark(item, 'private') },
+      { label: '关注该作者', run: () => browseFollow(item.author) },
       { sep: true },
       { label: '复制标签', run: () => browseCopyTags(item) },
       { label: '复制作品链接', run: () => browseCopyText(`https://www.pixiv.net/artworks/${item.id}`, '作品链接已复制') },
@@ -4419,6 +4536,49 @@
     browseCopyText(tags.join(' '), `已复制 ${tags.length} 个标签`);
   }
 
+  /* ── 收藏 / 关注（写回 Pixiv） ───────────────────── */
+
+  async function browseBookmark(item, restrict) {
+    if (!state.connected) {
+      showToast('请先连接账号', 'error');
+      return;
+    }
+    const privateOn = restrict === 'private';
+    try {
+      await api('/api/bookmark', {
+        method: 'POST',
+        body: { id: item.id, restrict: privateOn ? 'private' : 'public' },
+      });
+      browseState().bookmarked[item.id] = true;
+      showToast(`已收藏到 P 站（${privateOn ? '私密' : '公开'}）：${item.title || item.id}`);
+      renderBrowseFeed();
+    } catch (err) {
+      showToast(`收藏失败：${err.message}`, 'error');
+    }
+  }
+
+  async function browseFollow(author) {
+    if (!state.connected) {
+      showToast('请先连接账号', 'error');
+      return;
+    }
+    const userId = author && (author.id || author.user_id);
+    if (!userId) {
+      showToast('这个作品没有作者信息', 'error');
+      return;
+    }
+    try {
+      await api('/api/user/follow', {
+        method: 'POST',
+        body: { user_id: Number(userId), restrict: 'public' },
+      });
+      browseState().followed[Number(userId)] = true;
+      showToast(`已关注作者：${author.name || userId}`);
+    } catch (err) {
+      showToast(`关注失败：${err.message}`, 'error');
+    }
+  }
+
   /* ── 绑定 ──────────────────────────────────────── */
 
   function bindBrowseWindow() {
@@ -4537,6 +4697,29 @@
       els.bdCopyTags.addEventListener('click', () => {
         const item = browseState().detailItem;
         if (item) browseCopyTags(item);
+      });
+    }
+    if (els.bdBookmark) {
+      els.bdBookmark.addEventListener('click', () => {
+        const item = browseState().detailItem;
+        if (item) browseBookmark(item, 'public');
+      });
+    }
+    if (els.bdFollow) {
+      els.bdFollow.addEventListener('click', () => {
+        const item = browseState().detailItem;
+        if (item && item.author) browseFollow(item.author);
+      });
+    }
+    if (els.browseAutoScan) {
+      let saved = '1';
+      try {
+        saved = localStorage.getItem('pixiv-browse-autoscan') || '1';
+      } catch { saved = '1'; }
+      browseState().autoScan = saved !== '0';
+      els.browseAutoScan.checked = browseState().autoScan;
+      els.browseAutoScan.addEventListener('change', () => {
+        setBrowseAutoScan(els.browseAutoScan.checked);
       });
     }
 
