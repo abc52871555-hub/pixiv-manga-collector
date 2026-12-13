@@ -28,6 +28,11 @@
     bgClear: $('#bgClear'),
     bgBlur: $('#bgBlur'),
     bgBlurVal: $('#bgBlurVal'),
+    glassBlur: $('#glassBlur'),
+    glassBlurVal: $('#glassBlurVal'),
+    maskBlur: $('#maskBlur'),
+    maskBlurVal: $('#maskBlurVal'),
+    uiFont: $('#uiFont'),
     cardAlpha: $('#cardAlpha'),
     cardAlphaVal: $('#cardAlphaVal'),
     btnAlpha: $('#btnAlpha'),
@@ -359,7 +364,7 @@
     sparkPoints: [],
     toastTimer: null,
     saved: [],
-    ui: { blur: 0, cardAlpha: 1, btnAlpha: 1, hasBg: false, bgUrl: '' },
+    ui: { blur: 0, glassBlur: 0, maskBlur: 0, cardAlpha: 1, btnAlpha: 1, font: 'default', hasBg: false, bgUrl: '' },
     resultSummaryText: '还没有结果',
     extractSession: null,
     extractUrl: '',
@@ -866,12 +871,20 @@
     const ui = state.ui;
     const root = document.documentElement;
     root.style.setProperty('--ui-bg-blur', `${ui.blur}px`);
+    root.style.setProperty('--ui-glass-blur', `${ui.glassBlur || 0}px`);
+    root.style.setProperty('--ui-mask-blur', `${ui.maskBlur || 0}px`);
     root.style.setProperty('--ui-card-alpha', String(ui.cardAlpha));
     root.style.setProperty('--ui-button-alpha', String(ui.btnAlpha));
     document.body.classList.toggle('ui-cards', ui.cardAlpha < 0.999);
     document.body.classList.toggle('ui-buttons', ui.btnAlpha < 0.999);
+    document.body.classList.toggle('font-kuaile', ui.font === 'kuaile');
     if (els.bgBlur) els.bgBlur.value = String(ui.blur);
     if (els.bgBlurVal) els.bgBlurVal.textContent = String(ui.blur);
+    if (els.glassBlur) els.glassBlur.value = String(ui.glassBlur || 0);
+    if (els.glassBlurVal) els.glassBlurVal.textContent = String(ui.glassBlur || 0);
+    if (els.maskBlur) els.maskBlur.value = String(ui.maskBlur || 0);
+    if (els.maskBlurVal) els.maskBlurVal.textContent = String(ui.maskBlur || 0);
+    if (els.uiFont) els.uiFont.value = ui.font || 'default';
     const cardPct = Math.round(ui.cardAlpha * 100);
     const btnPct = Math.round(ui.btnAlpha * 100);
     if (els.cardAlpha) els.cardAlpha.value = String(cardPct);
@@ -884,8 +897,11 @@
     try {
       localStorage.setItem(UI_STYLE_KEY, JSON.stringify({
         blur: state.ui.blur,
+        glassBlur: state.ui.glassBlur || 0,
+        maskBlur: state.ui.maskBlur || 0,
         cardAlpha: state.ui.cardAlpha,
         btnAlpha: state.ui.btnAlpha,
+        font: state.ui.font || 'default',
       }));
     } catch { /* 隐私模式忽略 */ }
   }
@@ -894,8 +910,11 @@
     try {
       const saved = JSON.parse(localStorage.getItem(UI_STYLE_KEY) || '{}') || {};
       if (Number.isFinite(saved.blur)) state.ui.blur = clampNumber(saved.blur, 0, 24);
-      if (Number.isFinite(saved.cardAlpha)) state.ui.cardAlpha = clampNumber(saved.cardAlpha, 0.2, 1);
-      if (Number.isFinite(saved.btnAlpha)) state.ui.btnAlpha = clampNumber(saved.btnAlpha, 0.2, 1);
+      if (Number.isFinite(saved.glassBlur)) state.ui.glassBlur = clampNumber(saved.glassBlur, 0, 24);
+      if (Number.isFinite(saved.maskBlur)) state.ui.maskBlur = clampNumber(saved.maskBlur, 0, 24);
+      if (Number.isFinite(saved.cardAlpha)) state.ui.cardAlpha = clampNumber(saved.cardAlpha, 0, 1);
+      if (Number.isFinite(saved.btnAlpha)) state.ui.btnAlpha = clampNumber(saved.btnAlpha, 0, 1);
+      if (saved.font === 'kuaile' || saved.font === 'default') state.ui.font = saved.font;
     } catch { /* 忽略坏数据 */ }
     applyUiAppearance();
   }
@@ -1029,16 +1048,39 @@
         saveUiAppearance();
       });
     }
+    if (els.glassBlur) {
+      els.glassBlur.addEventListener('input', () => {
+        state.ui.glassBlur = clampNumber(Number(els.glassBlur.value) || 0, 0, 24);
+        applyUiAppearance();
+        saveUiAppearance();
+      });
+    }
+    if (els.maskBlur) {
+      els.maskBlur.addEventListener('input', () => {
+        state.ui.maskBlur = clampNumber(Number(els.maskBlur.value) || 0, 0, 24);
+        applyUiAppearance();
+        saveUiAppearance();
+      });
+    }
+    if (els.uiFont) {
+      els.uiFont.addEventListener('change', () => {
+        state.ui.font = els.uiFont.value || 'default';
+        applyUiAppearance();
+        saveUiAppearance();
+      });
+    }
     if (els.cardAlpha) {
       els.cardAlpha.addEventListener('input', () => {
-        state.ui.cardAlpha = clampNumber((Number(els.cardAlpha.value) || 100) / 100, 0.2, 1);
+        const raw = Number(els.cardAlpha.value);
+        state.ui.cardAlpha = clampNumber(Number.isFinite(raw) ? raw / 100 : 1, 0, 1);
         applyUiAppearance();
         saveUiAppearance();
       });
     }
     if (els.btnAlpha) {
       els.btnAlpha.addEventListener('input', () => {
-        state.ui.btnAlpha = clampNumber((Number(els.btnAlpha.value) || 100) / 100, 0.2, 1);
+        const raw = Number(els.btnAlpha.value);
+        state.ui.btnAlpha = clampNumber(Number.isFinite(raw) ? raw / 100 : 1, 0, 1);
         applyUiAppearance();
         saveUiAppearance();
       });

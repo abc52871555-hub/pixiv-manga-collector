@@ -1,0 +1,65 @@
+"""界面外观资产：5 个滑块、字体选择器、字体文件、玻璃/遮罩模糊规则。
+
+    python -m unittest discover -s tests -v
+"""
+
+import io
+import os
+import re
+import sys
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+WEB = os.path.join(ROOT, "web")
+
+
+def read(name):
+    with io.open(os.path.join(WEB, name), encoding="utf-8") as handle:
+        return handle.read()
+
+
+class UiAssetsTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.html = read("index.html")
+        cls.css = read("library.css")
+        cls.js = read("app.js")
+
+    def test_five_sliders_exist(self):
+        for slider_id in ("bgBlur", "glassBlur", "maskBlur", "cardAlpha", "btnAlpha"):
+            self.assertIn(f'id="{slider_id}"', self.html, f"缺少滑块 {slider_id}")
+            self.assertIn(f'id="{slider_id}Val"', self.html, f"缺少数值 {slider_id}Val")
+
+    def test_alpha_sliders_allow_zero(self):
+        for slider_id in ("cardAlpha", "btnAlpha"):
+            pattern = re.compile(r'id="%s"[^>]*min="0"' % slider_id)
+            self.assertRegex(self.html, pattern, f"{slider_id} 的 min 应为 0")
+
+    def test_font_selector(self):
+        self.assertIn('id="uiFont"', self.html)
+        self.assertIn('value="kuaile"', self.html)
+        self.assertIn("font-kuaile", self.js)
+        self.assertIn("ZCOOL KuaiLe", self.css)
+
+    def test_font_file_is_ttf(self):
+        path = os.path.join(WEB, "fonts", "ZCOOLKuaiLe-Regular.ttf")
+        self.assertTrue(os.path.isfile(path), "字体文件不存在")
+        with open(path, "rb") as handle:
+            head = handle.read(4)
+        self.assertEqual(head, b"\x00\x01\x00\x00", "不是 TrueType 字体")
+        self.assertGreater(os.path.getsize(path), 200 * 1024)
+
+    def test_glass_and_mask_vars(self):
+        for var in ("--ui-glass-blur", "--ui-mask-blur", "--ui-bg-blur", "--ui-card-alpha", "--ui-button-alpha"):
+            self.assertIn(var, self.css, f"CSS 缺少 {var}")
+            self.assertIn(var, self.js, f"JS 没有设置 {var}")
+        self.assertIn(".key-dialog::backdrop", self.css)
+
+    def test_zero_value_bug_fixed(self):
+        # 旧写法 (Number(...) || 100) 会把 0 变成 100
+        self.assertNotIn("Number(els.cardAlpha.value) || 100", self.js)
+        self.assertNotIn("Number(els.btnAlpha.value) || 100", self.js)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
