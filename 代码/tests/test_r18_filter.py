@@ -1,0 +1,104 @@
+"""R-18 三态筛选：不包含 / 包含 / 仅 R-18。
+
+    python -m unittest discover -s tests -v
+"""
+
+import os
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import library_index  # noqa: E402
+import server  # noqa: E402
+
+
+def make_illust(work_id, x_restrict=0, bookmarks=100):
+    return {
+        "id": work_id,
+        "title": f"作品 {work_id}",
+        "type": "illust",
+        "page_count": 1,
+        "x_restrict": x_restrict,
+        "total_bookmarks": bookmarks,
+        "tags": ["タグ"],
+        "user": {"id": 7, "name": "作者", "account": "author"},
+        "image_urls": {"large": "https://example.invalid/a.jpg"},
+    }
+
+
+class FakeBudget:
+    def __init__(self, limit=100):
+        self.remaining = limit
+
+    def left(self):
+        return self.remaining
+
+    def take(self):
+        self.remaining -= 1
+
+
+class MixedClient:
+    refresh_token = "fake"
+
+    def illust_ranking(self, mode="day", offset=0, budget=None):
+        return {"illusts": [
+            make_illust(101, 0),
+            make_illust(102, 1),
+            make_illust(103, 0),
+            make_illust(104, 2),
+        ]}
+
+
+class R18FilterTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self._old_output = server.STATE.output_dir
+        server.STATE.output_dir = self._tmp.name
+        library_index.close_index()
+        library_index.index(self._tmp.name, db_path=os.path.join(self._tmp.name, "t.db"))
+
+    def tearDown(self):
+        server.STATE.output_dir = self._old_output
+        library_index.close_index()
+        self._tmp.cleanup()
+
+    def _preview(self, **kwargs):
+        payload = {"source": "ranking", "limit": 10, "pages": 2}
+        payload.update(kwargs)
+        data = server.preview_by_browse(
+            MixedClient(), payload, FakeBudget(), []
+        )
+        return data
+
+    def test_exclude_r18(self):
+        data = self._preview(r18=False)
+        self.assertTrue(data["items"])
+        for item in data["items"]:
+            self.assertEqual(item["x_restrict"], 0, "不包含模式出现了 R-18")
+
+    def test_include_r18(self):
+        data = self._preview(r18=True)
+        values = [item["x_restrict"] for item in data["items"]]
+        self.assertIn(0, values)
+        self.assertTrue(any(v > 0 for v in values), "包含模式应该有 R-18")
+
+    def test_only_r18(self):
+        data = self._preview(r18=True, r18_only=True)
+        self.assertTrue(data["items"])
+        for item in data["items"]:
+            self.assertGreater(item["x_restrict"], 0, "仅 R-18 模式出现了非 R-18")
+
+    def test_passes_filters_directly(self):
+        r18 = make_illust(201, 1)
+        plain = make_illust(202, 0)
+        self.assertFalse(server.passes_filters(r18, False, "all", 0))
+        self.assertTrue(server.passes_filters(r18, True, "all", 0))
+        self.assertTrue(server.passes_filters(r18, True, "all", 0, r18_only=True))
+        self.assertFalse(server.passes_filters(plain, True, "all", 0, r18_only=True))
+        self.assertTrue(server.passes_filters(plain, False, "all", 0))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

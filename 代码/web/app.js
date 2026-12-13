@@ -187,7 +187,9 @@
     idNote: $('#idNote'),
     includeRelated: $('#includeRelated'),
     seedTagLimit: $('#seedTagLimit'),
-    r18Toggle: $('#r18Toggle'),
+    r18Seg: $('#r18Seg'),
+    filterToggle: $('#filterToggle'),
+    filterBody: $('#filterBody'),
     sortSelect: $('#sortSelect'),
     limitSelect: $('#limitSelect'),
     pagesSelect: $('#pagesSelect'),
@@ -388,12 +390,32 @@
 
   /* ── 基础工具 ───────────────────────────────────── */
 
+  const R18_MODES = new Set(['no', 'yes', 'only']);
+
+  function r18Mode() {
+    const el = document.querySelector('input[name="r18Mode"]:checked');
+    return el && R18_MODES.has(el.value) ? el.value : 'no';
+  }
+
+  function setR18Mode(mode) {
+    const safe = R18_MODES.has(mode) ? mode : 'no';
+    const el = document.querySelector(`input[name="r18Mode"][value="${safe}"]`);
+    if (el) el.checked = true;
+  }
+
+  /** 三态转成后端参数：不含 / 包含 / 仅 R-18 */
+  function r18Payload() {
+    const mode = r18Mode();
+    return { r18: mode !== 'no', r18_only: mode === 'only' };
+  }
+
   function loadSettings() {
     let saved = {};
     try {
       saved = JSON.parse(localStorage.getItem('pixiv-collector-settings') || '{}') || {};
     } catch { saved = {}; }
-    if (saved.r18 === true) els.r18Toggle.checked = true;
+    // 兼容老版本：以前只存了布尔 r18
+    setR18Mode(saved.r18Mode || (saved.r18 === true ? 'yes' : 'no'));
     if (WORK_TYPES.has(saved.workType)) {
       const radio = document.querySelector(`input[name="workType"][value="${saved.workType}"]`);
       if (radio) radio.checked = true;
@@ -427,7 +449,8 @@
   function saveSettings() {
     try {
       localStorage.setItem('pixiv-collector-settings', JSON.stringify({
-        r18: els.r18Toggle.checked,
+        r18Mode: r18Mode(),
+        r18: r18Mode() !== 'no',
         workType: document.querySelector('input[name="workType"]:checked')?.value || 'manga',
         sort: els.sortSelect.value,
         limit: els.limitSelect.value,
@@ -732,6 +755,28 @@
   }
 
   /* ── 左栏：分组切换 + 折叠 ─────────────────────── */
+
+  function setFilterCollapsed(collapsed, persist = true) {
+    if (els.filterBody) els.filterBody.hidden = collapsed;
+    if (els.filterToggle) els.filterToggle.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+    if (persist) {
+      try {
+        localStorage.setItem('pixiv-filter-collapsed', collapsed ? '1' : '0');
+      } catch { /* 隐私模式忽略 */ }
+    }
+  }
+
+  function bindFilterCollapse() {
+    if (!els.filterToggle || !els.filterBody) return;
+    els.filterToggle.addEventListener('click', () => {
+      setFilterCollapsed(!els.filterBody.hidden);
+    });
+    let saved = '0';
+    try {
+      saved = localStorage.getItem('pixiv-filter-collapsed') || '0';
+    } catch { saved = '0'; }
+    setFilterCollapsed(saved === '1', false);
+  }
 
   function setRailTab(name, persist = true) {
     const tabs = document.querySelectorAll('.rail-tab');
@@ -3179,7 +3224,7 @@
       mode: state.mode,
       tags: [...state.tags],
       ids: [...state.ids],
-      r18: els.r18Toggle.checked,
+      r18Mode: r18Mode(),
       workType: getWorkType(),
       sort: els.sortSelect.value,
       limit: Number(els.limitSelect.value),
@@ -3247,7 +3292,7 @@
     renderTags();
     els.idInput.value = (entry.ids || []).join('\n');
     renderIdChips();
-    els.r18Toggle.checked = Boolean(entry.r18);
+    setR18Mode(entry.r18Mode || (entry.r18 ? 'yes' : 'no'));
     const radio = document.querySelector(`input[name="workType"][value="${entry.workType}"]`);
     if (radio) radio.checked = true;
     if (SORTS.has(entry.sort)) els.sortSelect.value = entry.sort;
@@ -3318,7 +3363,7 @@
       tags: state.mode === 'tag' ? state.tags : [],
       ids: (state.mode === 'similar' || state.mode === 'related') ? state.ids : [],
       user_id: isUser ? authorIdFromInput() : 0,
-      r18: els.r18Toggle.checked,
+      ...r18Payload(),
       work_type: getWorkType(),
       sort: els.sortSelect.value,
       limit: Number(els.limitSelect.value),
@@ -3488,7 +3533,7 @@
   function relatedPayload() {
     return {
       ids: state.ids,
-      r18: els.r18Toggle.checked,
+      ...r18Payload(),
       work_type: getWorkType(),
       min_bookmarks: Math.max(0, Number(els.bookmarkInput.value) || 0),
       batch_size: Number(els.relatedBatch.value) || 20,
@@ -6212,6 +6257,7 @@
     bindStopAll();
     bindAccountPop();
     bindRailNav();
+    bindFilterCollapse();
     bindBrowseViewer();
     bindBrowseWindow();
     bindInputFolder();
@@ -6373,8 +6419,9 @@
       syncConcurrency();
       saveSettings();
     });
-    [els.r18Toggle, els.sortSelect, els.limitSelect, els.pagesSelect, els.skipExisting, els.includeRelated, els.seedTagLimit]
+    [els.sortSelect, els.limitSelect, els.pagesSelect, els.skipExisting, els.includeRelated, els.seedTagLimit]
       .forEach((el) => el.addEventListener('change', saveSettings));
+    $$('input[name="r18Mode"]').forEach((el) => el.addEventListener('change', saveSettings));
     els.bookmarkInput.addEventListener('change', saveSettings);
     $$('input[name="workType"]').forEach((el) => el.addEventListener('change', saveSettings));
     els.idInput.addEventListener('input', renderIdChips);

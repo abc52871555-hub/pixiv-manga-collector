@@ -263,19 +263,21 @@
 
     <section class="block" id="filterBlock" aria-labelledby="optTitle">
       <div class="block-head">
-        <h2 id="optTitle">筛选与下载</h2>
+        <button class="block-toggle" id="filterToggle" type="button" aria-expanded="true" aria-controls="filterBody">
+          <h2 id="optTitle">筛选与下载</h2>
+          <svg class="block-toggle-caret" viewBox="0 0 20 20" aria-hidden="true"><path d="m6 8 4 4 4-4"/></svg>
+        </button>
       </div>
+      <div id="filterBody">
 
-      <div class="switch-row">
-        <div>
-          <span class="switch-label">包含 R-18</span>
-          <p class="field-note">仅在账号已开启 R-18 显示时有效。</p>
+      <div class="field">
+        <span class="field-label" id="r18Label">R-18</span>
+        <div class="segment segment-compact" role="radiogroup" aria-labelledby="r18Label" id="r18Seg">
+          <label><input type="radio" name="r18Mode" value="no" checked><span>不包含</span></label>
+          <label><input type="radio" name="r18Mode" value="yes"><span>包含</span></label>
+          <label><input type="radio" name="r18Mode" value="only"><span>仅 R-18</span></label>
         </div>
-        <label class="switch">
-          <input type="checkbox" id="r18Toggle">
-          <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
-          <span class="sr-only">包含 R-18 内容</span>
-        </label>
+        <p class="field-note">仅在账号已开启 R-18 显示时有效。</p>
       </div>
 
       <div class="field">
@@ -351,6 +353,7 @@
         </button>
         <button class="btn btn-outline btn-wide" id="relatedNextBtn" type="button" hidden>下一批（换一批）</button>
         <p class="scan-state" id="scanState" role="status" aria-live="polite">先连接账号，再开始扫描。</p>
+      </div>
       </div>
     </section>
     </div>

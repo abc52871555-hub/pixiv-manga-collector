@@ -1442,10 +1442,13 @@ def build_pages(illust):
     return pages
 
 
-def passes_filters(illust, r18, work_type, min_bookmarks):
-    """统一的预览过滤：R18 / 作品类型 / 最少收藏数。"""
+def passes_filters(illust, r18, work_type, min_bookmarks, r18_only=False):
+    """统一的预览过滤：R18（不含/包含/仅）/ 作品类型 / 最少收藏数。"""
     x_restrict = _int(get(illust, "x_restrict", "xRestrict", default=0))
-    if not r18 and x_restrict > 0:
+    if r18_only:
+        if x_restrict <= 0:
+            return False
+    elif not r18 and x_restrict > 0:
         return False
     illust_type = str(get(illust, "type", default="illust") or "illust").lower()
     tag_names = {str(t).strip().lower() for t in illust_tags(illust)}
@@ -1647,6 +1650,7 @@ def preview_by_tag(client, payload, budget, warnings):
 
     seed_ids = set(parse_ids(payload.get("ids")))
     r18 = _bool(payload.get("r18"), False)
+    r18_only = _bool(payload.get("r18_only"), False)
     work_type = str(payload.get("work_type") or "all").lower()
     sort_key = str(payload.get("sort") or "date").lower()
     sort = "popular_desc" if sort_key.startswith("popular") else "date_desc"
@@ -1752,7 +1756,7 @@ def preview_by_tag(client, payload, budget, warnings):
     requested_lower = {t.lower() for t in tags}
     items = []
     for illust in unique:
-        if not passes_filters(illust, r18, work_type, min_bookmarks):
+        if not passes_filters(illust, r18, work_type, min_bookmarks, r18_only):
             continue
         bookmarks = _int(get(illust, "total_bookmarks", "totalBookmarks", default=0))
         # score 归一化到 0~1：收藏越多越靠前，但保留基础分避免全为 0
@@ -1815,6 +1819,7 @@ def preview_by_user(client, payload, budget, warnings):
     if user_id <= 0:
         raise PixivError("按作者模式需要一个作者 ID（user_id）", 400)
     r18 = _bool(payload.get("r18"), False)
+    r18_only = _bool(payload.get("r18_only"), False)
     work_type = str(payload.get("work_type") or "all").lower()
     limit = _clamp_int(payload.get("limit"), 1, 100, 20)
     min_bookmarks = max(0, _int(payload.get("min_bookmarks"), 0))
@@ -1864,7 +1869,7 @@ def preview_by_user(client, payload, budget, warnings):
     downloaded_ids = scan_downloaded_ids()
     items = []
     for illust in unique:
-        if not passes_filters(illust, r18, work_type, min_bookmarks):
+        if not passes_filters(illust, r18, work_type, min_bookmarks, r18_only):
             continue
         item = build_item(illust, [], 1.0, downloaded_ids)
         if skip_existing and item["already_downloaded"]:
@@ -2003,6 +2008,7 @@ def preview_by_browse(client, payload, budget, warnings):
     if ranking_mode not in RANKING_MODES:
         ranking_mode = "day"
     r18 = _bool(payload.get("r18"), False)
+    r18_only = _bool(payload.get("r18_only"), False)
     work_type = str(payload.get("work_type") or "all").lower()
     limit = _clamp_int(payload.get("limit"), 1, 100, 20)
     min_bookmarks = max(0, _int(payload.get("min_bookmarks"), 0))
@@ -2100,7 +2106,7 @@ def preview_by_browse(client, payload, budget, warnings):
     downloaded_ids = scan_downloaded_ids()
     items = []
     for illust in raw_illusts:
-        if not passes_filters(illust, r18, work_type, min_bookmarks):
+        if not passes_filters(illust, r18, work_type, min_bookmarks, r18_only):
             continue
         item = build_item(illust, [], 1.0, downloaded_ids)
         if skip_existing and item["already_downloaded"]:
@@ -2451,6 +2457,7 @@ def preview_by_similar(client, payload, budget, warnings):
     seed_ids_requested = seed_ids_requested[:10]
 
     r18 = _bool(payload.get("r18"), False)
+    r18_only = _bool(payload.get("r18_only"), False)
     work_type = str(payload.get("work_type") or "all").lower()
     limit = _clamp_int(payload.get("limit"), 1, 100, 20)
     min_bookmarks = max(0, _int(payload.get("min_bookmarks"), 0))
@@ -2571,7 +2578,7 @@ def preview_by_similar(client, payload, budget, warnings):
     items = []
     for work_id, entry in candidates.items():
         illust = entry["illust"]
-        if not passes_filters(illust, r18, work_type, min_bookmarks):
+        if not passes_filters(illust, r18, work_type, min_bookmarks, r18_only):
             continue
         candidate_tags = illust_tags(illust)
         matched = [t for t in candidate_tags if t in tag_weights]
