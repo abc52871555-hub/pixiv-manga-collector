@@ -85,6 +85,20 @@
 
 <main class="shell">
   <aside class="rail" aria-label="抓取设置">
+    <div class="rail-head">
+      <div class="rail-tabs" role="tablist" aria-label="左侧面板">
+        <button class="rail-tab is-active" data-rail="grab" role="tab" aria-selected="true" type="button">抓取</button>
+        <button class="rail-tab" data-rail="extract" role="tab" aria-selected="false" type="button">提取</button>
+        <button class="rail-tab" data-rail="scan" role="tab" aria-selected="false" type="button">数据扫描</button>
+        <button class="rail-tab" data-rail="options" role="tab" aria-selected="false" type="button">筛选</button>
+      </div>
+      <button class="icon-btn rail-collapse" id="railCollapse" type="button" title="收起左栏（让结果区占满）" aria-label="收起左栏">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m12 5-5 5 5 5"/></svg>
+      </button>
+    </div>
+
+    <div class="rail-panels">
+    <div class="rail-panel is-active" data-rail-panel="grab">
     <section class="block" aria-labelledby="dirTitle">
       <div class="block-head">
         <h2 id="dirTitle">抓取方向</h2>
@@ -183,7 +197,9 @@
         </div>
       </div>
     </section>
+    </div>
 
+    <div class="rail-panel" data-rail-panel="extract" hidden>
     <section class="block" aria-labelledby="singleTitle">
       <div class="block-head">
         <h2 id="singleTitle">单作品提取</h2>
@@ -200,7 +216,9 @@
           提取成功会自动打开大图，可以翻页看、选中后下载。输入框里按回车也行。</p>
       </div>
     </section>
+    </div>
 
+    <div class="rail-panel" data-rail-panel="scan" hidden>
     <section class="block scan-block" aria-labelledby="aiScanTitle">
       <div class="block-head">
         <h2 id="aiScanTitle">AI 元数据扫描</h2>
@@ -242,7 +260,9 @@
         <span class="hint" id="scanSessionHint"></span>
       </div>
     </section>
+    </div>
 
+    <div class="rail-panel" data-rail-panel="options" hidden>
     <section class="block" aria-labelledby="optTitle">
       <div class="block-head">
         <h2 id="optTitle">筛选与下载</h2>
@@ -335,7 +355,13 @@
         <p class="scan-state" id="scanState" role="status" aria-live="polite">先连接账号，再开始扫描。</p>
       </div>
     </section>
+    </div>
+    </div>
   </aside>
+
+  <button class="rail-expand" id="railExpand" type="button" title="展开左栏" aria-label="展开左栏" hidden>
+    <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m8 5 5 5-5 5"/></svg>
+  </button>
 
   <section class="workspace" id="workspace" aria-label="匹配结果">
     <div class="ws-head">

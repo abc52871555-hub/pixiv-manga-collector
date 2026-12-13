@@ -19,6 +19,9 @@
     account: $('#account'),
     accountWrap: $('#accountWrap'),
     accountPop: $('#accountPop'),
+    shell: $('.shell'),
+    railCollapse: $('#railCollapse'),
+    railExpand: $('#railExpand'),
     accountPopHint: $('#accountPopHint'),
     accountName: $('#accountName'),
     keySource: $('#keySource'),
@@ -726,6 +729,58 @@
         setAccountPop(false);
       }
     });
+  }
+
+  /* ── 左栏：分组切换 + 折叠 ─────────────────────── */
+
+  function setRailTab(name, persist = true) {
+    const tabs = document.querySelectorAll('.rail-tab');
+    const panels = document.querySelectorAll('[data-rail-panel]');
+    if (!tabs.length) return;
+    tabs.forEach((tab) => {
+      const on = tab.dataset.rail === name;
+      tab.classList.toggle('is-active', on);
+      tab.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    panels.forEach((panel) => {
+      panel.hidden = panel.dataset.railPanel !== name;
+    });
+    if (persist) {
+      try {
+        localStorage.setItem('pixiv-rail-tab', name);
+      } catch { /* 隐私模式忽略 */ }
+    }
+  }
+
+  function setRailCollapsed(collapsed, persist = true) {
+    if (els.shell) els.shell.classList.toggle('is-rail-collapsed', collapsed);
+    if (els.railExpand) els.railExpand.hidden = !collapsed;
+    if (persist) {
+      try {
+        localStorage.setItem('pixiv-rail-collapsed', collapsed ? '1' : '0');
+      } catch { /* 隐私模式忽略 */ }
+    }
+  }
+
+  function bindRailNav() {
+    document.querySelectorAll('.rail-tab').forEach((tab) => {
+      tab.addEventListener('click', () => setRailTab(tab.dataset.rail));
+    });
+    if (els.railCollapse) {
+      els.railCollapse.addEventListener('click', () => setRailCollapsed(true));
+    }
+    if (els.railExpand) {
+      els.railExpand.addEventListener('click', () => setRailCollapsed(false));
+    }
+    let savedTab = 'grab';
+    let savedCollapsed = '0';
+    try {
+      savedTab = localStorage.getItem('pixiv-rail-tab') || 'grab';
+      savedCollapsed = localStorage.getItem('pixiv-rail-collapsed') || '0';
+    } catch { savedTab = 'grab'; savedCollapsed = '0'; }
+    if (!document.querySelector(`.rail-tab[data-rail="${savedTab}"]`)) savedTab = 'grab';
+    setRailTab(savedTab, false);
+    setRailCollapsed(savedCollapsed === '1', false);
   }
 
   async function connect() {
@@ -6145,6 +6200,7 @@
     bindIdAction();
     bindStopAll();
     bindAccountPop();
+    bindRailNav();
     bindBrowseViewer();
     bindBrowseWindow();
     bindInputFolder();
