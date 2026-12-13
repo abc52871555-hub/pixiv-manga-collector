@@ -144,6 +144,12 @@ class UiAssetsTest(unittest.TestCase):
         self.assertIn('.rail-head, .segment, .topbar', self.css)
         self.assertIn('var(--ui-glass-blur', self.style_css)
 
+    def test_browse_page_mode(self):
+        self.assertIn('id="browseModeSelect"', self.html)
+        self.assertIn('id="browsePageSizeSelect"', self.html)
+        self.assertIn('id="browsePager"', self.html)
+        self.assertIn('persistBrowsePagePrefs', self.js)
+
     def test_page_mode(self):
         self.assertIn('id="pageModeSelect"', self.html)
         self.assertIn('id="pageSizeSelect"', self.html)

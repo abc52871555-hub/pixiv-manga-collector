@@ -965,6 +965,19 @@
       <option value="day_female_r18">女性向 R-18</option>
     </select>
     <div class="chips" id="browseTagRow" aria-label="热门标签" hidden></div>
+    <label class="field-inline page-mode browse-mode" title="滚动：滑到底自动加载；翻页：每页固定数量，用页码切换">
+      <span>加载</span>
+      <select id="browseModeSelect">
+        <option value="scroll">滚动</option>
+        <option value="page">翻页</option>
+      </select>
+    </label>
+    <select id="browsePageSizeSelect" class="page-size-select" title="每页数量" hidden>
+      <option value="10">每页 10 个</option>
+      <option value="20" selected>每页 20 个</option>
+      <option value="30">每页 30 个</option>
+      <option value="50">每页 50 个</option>
+    </select>
   </div>
 
   <div class="browse-toolbar">
@@ -1004,6 +1017,7 @@
     </button>
   </div>
 
+  <nav class="grid-pager browse-pager" id="browsePager" aria-label="逛逛翻页" hidden></nav>
   <div class="browse-feed" id="browseFeed"></div>
   <div id="browseSentinel" class="browse-sentinel" aria-hidden="true"></div>
 

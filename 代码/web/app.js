@@ -145,6 +145,9 @@
     browseFeed: $('#browseFeed'),
     browseTagRow: $('#browseTagRow'),
     browseMoreBtn: $('#browseMoreBtn'),
+    browsePager: $('#browsePager'),
+    browseModeSelect: $('#browseModeSelect'),
+    browsePageSizeSelect: $('#browsePageSizeSelect'),
     browseFootHint: $('#browseFootHint'),
     browseCloseBtn: $('#browseCloseBtn'),
     browseRefreshBtn: $('#browseRefreshBtn'),
@@ -4401,7 +4404,15 @@
         paused: false,
         bookmarked: {},
         followed: {},
+        pageMode: 'scroll',
+        pageSize: 20,
+        page: 1,
       };
+      try {
+        const saved = JSON.parse(localStorage.getItem('pixiv-browse-page') || '{}') || {};
+        state.browse.pageMode = saved.mode === 'page' ? 'page' : 'scroll';
+        state.browse.pageSize = [10, 20, 30, 50].includes(Number(saved.size)) ? Number(saved.size) : 20;
+      } catch { /* 隐私模式忽略 */ }
     }
     return state.browse;
   }
@@ -4450,6 +4461,7 @@
   function setBrowseSource(source, options = {}) {
     const browse = browseState();
     browse.source = source;
+    browse.page = 1;
     if (options.tag !== undefined) browse.tag = options.tag;
     Array.from(els.browseSources.querySelectorAll('button')).forEach((button) => {
       button.classList.toggle('is-active', button.dataset.source === source);
@@ -4572,7 +4584,7 @@
           source: browse.source,
           tag: browse.tag,
           ranking_mode: browse.rankingMode,
-          limit: BROWSE_LIMIT,
+          limit: browse.pageMode === 'page' ? browse.pageSize : BROWSE_LIMIT,
           pages: 2,
           r18: browse.r18Mode !== 'no',
           r18_only: browse.r18Mode === 'only',
@@ -4587,6 +4599,7 @@
         browse.items = [];
         browse.users = [];
         browse.scanQueue = [];
+        browse.page = 1;
       }
       const seenItems = new Set(browse.items.map((item) => item.id));
       incoming.forEach((item) => {
@@ -4610,13 +4623,17 @@
       const count = usersSource ? browse.users.length : browse.items.length;
       const unit = usersSource ? '位画师' : '个作品';
       if (els.browseStatus) {
-        els.browseStatus.textContent = count
-          ? `已加载 ${count} ${unit}${browse.exhausted ? '（到底了）' : '，继续下滑看更多'}`
-          : (browse.r18Mode === 'only'
-            ? (browse.source === 'ranking'
-              ? '当前榜单没有 R-18 作品：请在上面榜单下拉里选「日榜 R-18 / 周榜 R-18」等'
-              : '这个来源这次没有 R-18 作品：换「标签 / 关注 / AI 标签」，或稍后刷新')
-            : '没有内容，换一个入口试试');
+        if (count && browse.pageMode === 'page') {
+          els.browseStatus.textContent = `第 ${Math.min(browse.page, browsePageTotal())} / ${browsePageTotal()} 页（共 ${count} ${unit}）`;
+        } else {
+          els.browseStatus.textContent = count
+            ? `已加载 ${count} ${unit}${browse.exhausted ? '（到底了）' : '，继续下滑看更多'}`
+            : (browse.r18Mode === 'only'
+              ? (browse.source === 'ranking'
+                ? '当前榜单没有 R-18 作品：请在上面榜单下拉里选「日榜 R-18 / 周榜 R-18」等'
+                : '这个来源这次没有 R-18 作品：换「标签 / 关注 / AI 标签」，或稍后刷新')
+              : '没有内容，换一个入口试试');
+        }
       }
       updateBrowseScanUi();
       scheduleAutoScan();
@@ -4643,6 +4660,7 @@
   /** 内容不足一屏时自动继续加载，避免"没有滚动条所以永远不触发加载"。 */
   function autoFillBrowse() {
     const browse = browseState();
+    if (browse.pageMode === 'page') return;
     if (browse.filling || browse.busy || browse.exhausted) return;
     if (!els.browseFeed) return;
     const needMore = els.browseFeed.scrollHeight <= els.browseFeed.clientHeight + 40;
@@ -4956,11 +4974,12 @@
   function renderBrowseFeed() {
     if (!els.browseFeed) return;
     const browse = browseState();
+    if (browse.page < 1) browse.page = 1;
     const scrollTop = els.browseFeed.scrollTop;
     els.browseFeed.textContent = '';
     const frag = document.createDocumentFragment();
     if (browse.source === 'users' || browse.source === 'following') {
-      browse.users.forEach((user) => frag.appendChild(browseUserCard(user)));
+      browsePageSlice(browse.users).forEach((user) => frag.appendChild(browseUserCard(user)));
       if (!browse.users.length) {
         const empty = document.createElement('p');
         empty.className = 'hint browse-empty';
@@ -4970,7 +4989,7 @@
         frag.appendChild(empty);
       }
     } else {
-      const visible = browseVisibleItems();
+      const visible = browsePageSlice(browseVisibleItems());
       visible.forEach((item) => frag.appendChild(browseIllustCard(item)));
       if (!visible.length && browse.items.length) {
         const empty = document.createElement('p');
@@ -4986,9 +5005,102 @@
     els.browseFeed.appendChild(frag);
     els.browseFeed.scrollTop = scrollTop;
     renderBrowseFilters();
+    renderBrowsePager();
+    updateBrowsePageStatus();
     if (els.browseMoreBtn) {
-      els.browseMoreBtn.hidden = browse.exhausted || !(browse.items.length || browse.users.length);
+      els.browseMoreBtn.hidden = browse.pageMode === 'page'
+        || browse.exhausted
+        || !(browse.items.length || browse.users.length);
     }
+  }
+
+  function browsePageTotal() {
+    const browse = browseState();
+    const count = (browse.source === 'users' || browse.source === 'following')
+      ? browse.users.length
+      : browseVisibleItems().length;
+    return Math.max(1, Math.ceil(count / browse.pageSize));
+  }
+
+  function persistBrowsePagePrefs() {
+    const browse = browseState();
+    try {
+      localStorage.setItem('pixiv-browse-page', JSON.stringify({
+        mode: browse.pageMode,
+        size: browse.pageSize,
+      }));
+    } catch { /* 隐私模式忽略 */ }
+  }
+
+  function updateBrowsePageStatus() {
+    const browse = browseState();
+    if (browse.pageMode !== 'page' || !els.browseStatus) return;
+    const usersSource = browse.source === 'users' || browse.source === 'following';
+    const count = usersSource ? browse.users.length : browseVisibleItems().length;
+    if (!count) return;
+    els.browseStatus.textContent = `第 ${Math.min(browse.page, browsePageTotal())} / ${browsePageTotal()} 页（共 ${count} ${usersSource ? '位画师' : '个作品'}）`;
+  }
+
+  function browsePageSlice(list) {
+    const browse = browseState();
+    if (browse.pageMode !== 'page') return list;
+    const start = Math.max(0, (browse.page - 1) * browse.pageSize);
+    return list.slice(start, start + browse.pageSize);
+  }
+
+  async function gotoBrowsePage(target) {
+    const browse = browseState();
+    browse.page = Math.max(1, Math.floor(Number(target) || 1));
+    renderBrowseFeed();
+    let guard = 0;
+    while (guard < 8) {
+      const loaded = (browse.source === 'users' || browse.source === 'following')
+        ? browse.users.length
+        : browseVisibleItems().length;
+      if (loaded >= browse.page * browse.pageSize || browse.exhausted || browse.busy) break;
+      const before = browse.items.length + browse.users.length;
+      await loadBrowse(false);
+      if (before === browse.items.length + browse.users.length) break;
+      guard += 1;
+    }
+    renderBrowseFeed();
+  }
+
+  function renderBrowsePager() {
+    const el = els.browsePager;
+    const browse = browseState();
+    const enabled = browse.pageMode === 'page';
+    if (els.browseModeSelect) els.browseModeSelect.value = browse.pageMode;
+    if (els.browsePageSizeSelect) {
+      els.browsePageSizeSelect.value = String(browse.pageSize);
+      els.browsePageSizeSelect.hidden = !enabled;
+    }
+    if (!el) return;
+    const total = browsePageTotal();
+    const count = (browse.source === 'users' || browse.source === 'following')
+      ? browse.users.length
+      : browseVisibleItems().length;
+    el.hidden = !enabled || count === 0;
+    if (!enabled) return;
+    el.textContent = '';
+    const current = Math.min(Math.max(1, browse.page), total);
+    const canMore = !browse.exhausted && !browse.busy;
+    const addBtn = (label, page, options = {}) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = label;
+      if (options.current) btn.classList.add('is-current');
+      btn.disabled = Boolean(options.disabled);
+      btn.addEventListener('click', () => gotoBrowsePage(page));
+      el.appendChild(btn);
+    };
+    addBtn('‹', current - 1, { disabled: current <= 1 });
+    const start = Math.max(1, current - 3);
+    const end = Math.min(total, start + 6);
+    for (let page = start; page <= end; page += 1) {
+      addBtn(String(page), page, { current: page === current });
+    }
+    addBtn('›', current + 1, { disabled: !(current < total || canMore) });
   }
 
   /* ── 扫描第一页 AI ─────────────────────────────── */
@@ -5781,15 +5893,36 @@
       loadBrowse(true);
     });
     els.browseMoreBtn.addEventListener('click', () => loadBrowse(false));
+    if (els.browseModeSelect) {
+      els.browseModeSelect.addEventListener('change', () => {
+        const browse = browseState();
+        browse.pageMode = els.browseModeSelect.value === 'page' ? 'page' : 'scroll';
+        browse.page = 1;
+        persistBrowsePagePrefs();
+        renderBrowseFeed();
+      });
+    }
+    if (els.browsePageSizeSelect) {
+      els.browsePageSizeSelect.addEventListener('change', () => {
+        const browse = browseState();
+        const value = Number(els.browsePageSizeSelect.value);
+        browse.pageSize = [10, 20, 30, 50].includes(value) ? value : 20;
+        browse.page = 1;
+        persistBrowsePagePrefs();
+        renderBrowseFeed();
+      });
+    }
 
     els.browseFilters.addEventListener('click', (event) => {
       const button = event.target.closest('button[data-filter]');
       if (!button) return;
       browseState().filter = button.dataset.filter;
+      browseState().page = 1;
       renderBrowseFeed();
     });
     els.browseOnlyNew.addEventListener('change', () => {
       browseState().onlyNew = els.browseOnlyNew.checked;
+      browseState().page = 1;
       renderBrowseFeed();
       updateBrowseScanUi();
       autoFillBrowse();
@@ -5797,6 +5930,7 @@
     if (els.browseOnlyAi) {
       els.browseOnlyAi.addEventListener('change', () => {
         browseState().onlyAi = els.browseOnlyAi.checked;
+        browseState().page = 1;
         renderBrowseFeed();
         updateBrowseScanUi();
         autoFillBrowse();
@@ -5833,6 +5967,7 @@
         els.browseTopBtn.hidden = feed.scrollTop < 400;
       }
       if (feed.scrollTop + feed.clientHeight < feed.scrollHeight - 500) return;
+      if (browseState().pageMode === 'page') return;
       loadBrowse(false);
     });
     if (els.browseTopBtn) {
@@ -5843,7 +5978,7 @@
     if (typeof IntersectionObserver === 'function' && els.browseSentinel) {
       const observer = new IntersectionObserver((entries) => {
         entries.forEach((entry) => {
-          if (entry.isIntersecting) loadBrowse(false);
+          if (entry.isIntersecting && browseState().pageMode !== 'page') loadBrowse(false);
         });
       }, { root: els.browseWindow, rootMargin: '600px' });
       observer.observe(els.browseSentinel);
