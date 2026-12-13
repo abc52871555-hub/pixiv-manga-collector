@@ -333,11 +333,6 @@
           <span class="check-box" aria-hidden="true"></span>
           <span>跳过已下载作品</span>
         </label>
-        <label class="check" title="只看 Pixiv 标记为 AI 或带 AI 标签的作品">
-          <input type="checkbox" id="onlyAiToggle">
-          <span class="check-box" aria-hidden="true"></span>
-          <span>只看 AI 标记作品</span>
-        </label>
       </div>
 
       <div class="actions">
@@ -364,7 +359,7 @@
         <p id="resultSummary">还没有结果</p>
       </div>
       <div class="ws-tools">
-        <div class="top-progress" id="topProgress" hidden>
+        <div class="top-progress" id="topProgress">
           <span class="top-progress-speed"><b id="topSpeed">0.00</b> MB/s</span>
           <span class="top-progress-meta" id="topMeta">0/0</span>
           <span class="top-progress-track"><i id="topProgressFill"></i></span>
@@ -381,7 +376,12 @@
           <span id="selectAllLabel">全选</span>
         </label>
         <button class="btn btn-quiet" id="relatedNextTop" type="button" hidden>下一批</button>
-        <button class="btn btn-outline btn-sm" id="mainScanBtn" type="button" title="下载每个作品的第一页，检查是否残留生成参数">扫描第一页残留</button>
+        <label class="check ws-ai-filter" title="只看 Pixiv 标记为 AI 或带 AI 标签的作品">
+          <input type="checkbox" id="onlyAiToggle">
+          <span class="check-box" aria-hidden="true"></span>
+          <span>只看 AI 标签</span>
+        </label>
+        <button class="btn btn-outline btn-sm" id="mainScanBtn" type="button" aria-pressed="false" title="只扫描带 AI 标记的作品：逐个检查第一页的 AI 数据；开启后新加载的结果会自动继续">扫描 AI 数据</button>
         <button class="btn btn-quiet btn-sm" id="refreshResultsBtn" type="button" title="重新拉取当前方向的结果">刷新</button>
         <button class="btn btn-outline btn-sm" id="saveSearchBtn" type="button" disabled>
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 3.5h8v13l-4-3-4 3Z"/></svg>
@@ -456,10 +456,6 @@
         </div>
       </div>
       <div class="dock-actions">
-        <button class="btn btn-primary" id="downloadBtn" type="button" disabled>
-          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v9"/><path d="m6.2 8.6 3.8 3.8 3.8-3.8"/><path d="M4 15.5h12"/></svg>
-          下载所选
-        </button>
         <button class="btn btn-outline" id="cancelBtn" type="button" hidden>停止</button>
         <button class="btn btn-outline" id="retryFailedBtn" type="button" hidden>重试失败</button>
         <button class="btn btn-quiet" id="openOutputBtn" type="button" hidden>打开文件夹</button>
@@ -934,6 +930,7 @@
     <button type="button" data-source="ranking">排行榜</button>
     <button type="button" data-source="new">新作</button>
     <button type="button" data-source="follow">关注</button>
+    <button type="button" data-source="following">关注画师</button>
     <button type="button" data-source="users">推荐画师</button>
     <button type="button" data-source="ai_tag">AI 标签</button>
     <button type="button" data-source="tag">标签</button>

@@ -1009,6 +1009,18 @@ class PixivClient:
             budget=budget,
         )
 
+    def user_following(self, user_id, offset=0, budget=None):
+        """账号关注的画师列表（public）。"""
+        return self.api_get(
+            "/v1/user/following",
+            params={
+                "user_id": int(user_id),
+                "restrict": "public",
+                "offset": int(offset or 0),
+            },
+            budget=budget,
+        )
+
     def trending_tags(self, budget=None):
         """热门标签，用来当"逛逛"的入口。"""
         return self.api_get(
@@ -1974,15 +1986,18 @@ def _browse_state_decode(cursor):
     return data if isinstance(data, dict) else None
 
 
-BROWSE_SOURCES = ("recommended", "ranking", "new", "follow", "users", "tag", "ai_tag")
+BROWSE_SOURCES = ("recommended", "ranking", "new", "follow", "users", "following", "tag", "ai_tag")
 
 
 def _build_user_card(preview):
     """把 user_previews 的一条转成前端画师卡。"""
     user = get(preview, "user", default={}) or {}
+    if not user and _int(get(preview, "id", default=0)) > 0:
+        # /v1/user/following 直接返回 user 对象，不是 user_previews
+        user = preview
     images = get(user, "profile_image_urls", "profileImageUrls", default={}) or {}
     thumb = images.get("medium") or images.get("px_170x170") or ""
-    illusts = get(preview, "illusts", default=[]) or []
+    illusts = get(preview, "illusts", default=[]) or get(user, "illusts", default=[]) or []
     samples = [illust_thumb_url(item) for item in illusts[:3] if isinstance(item, dict)]
     return {
         "id": _int(get(user, "id", default=0)),
@@ -2007,6 +2022,13 @@ def _browse_fetch(client, source, state, tag, ranking_mode, budget):
         return client.illust_follow(state.get("offset", 0), budget=budget)
     if source == "users":
         return client.user_recommended(page_url, state.get("offset", 0), budget=budget)
+    if source == "following":
+        client_user = STATE.client.user if STATE.client else None
+        user = client_user if isinstance(client_user, dict) else {}
+        user_id = _int(user.get("id", 0))
+        if user_id <= 0:
+            raise PixivError("请先连接账号，再查看关注的画师", 400)
+        return client.user_following(user_id, state.get("offset", 0), budget=budget)
     if page_url:
         return client.search_illust(tag, budget=budget, page_url=page_url)
     return client.search_illust(tag, sort="date_desc", budget=budget)
@@ -2118,8 +2140,10 @@ def preview_by_browse(client, payload, budget, warnings):
             else:
                 state.pop("next_url", None)
 
-            if source == "users":
-                previews = get(data, "user_previews", "userPreviews", default=[]) or []
+            if source in ("users", "following"):
+                previews = get(data, "user_previews", "userPreviews", default=None)
+                if previews is None:
+                    previews = get(data, "users", default=[]) or []
                 fresh = 0
                 for preview in previews:
                     if not isinstance(preview, dict):
@@ -2173,8 +2197,12 @@ def preview_by_browse(client, payload, budget, warnings):
     surplus = items[limit:]
     items = items[:limit]
 
-    surplus_users = users[limit:] if source == "users" else []
-    users = users[:limit] if source == "users" else []
+    if source in ("users", "following"):
+        surplus_users = users[limit:]
+        users = users[:limit]
+    else:
+        surplus_users = []
+        users = []
 
     if surplus or surplus_users:
         token = _carry_put({

@@ -322,7 +322,6 @@
     barFill: $('#barFill'),
     pageCounter: $('#pageCounter'),
     byteCounter: $('#byteCounter'),
-    downloadBtn: $('#downloadBtn'),
     downloadTopBtn: $('#downloadTopBtn'),
     topProgress: $('#topProgress'),
     topSpeed: $('#topSpeed'),
@@ -396,6 +395,9 @@
     blockedAuthorNames: new Map(),
     mainVerdicts: new Map(),
     mainScanning: false,
+    mainScanAuto: false,
+    mainScanFailed: new Set(),
+    mainScanTimer: null,
     appearancePresets: [],
     presetLimit: 3,
     onlyAi: false,
@@ -490,6 +492,8 @@
     if (els.excludeR18G) els.excludeR18G.checked = saved.excludeR18G !== false;
     state.onlyAi = saved.onlyAi === true;
     if (els.onlyAiToggle) els.onlyAiToggle.checked = state.onlyAi;
+    state.mainScanAuto = saved.mainScanAuto === true;
+    updateMainScanLabel();
     if (WORK_TYPES.has(saved.workType)) {
       const radio = document.querySelector(`input[name="workType"][value="${saved.workType}"]`);
       if (radio) radio.checked = true;
@@ -536,6 +540,7 @@
         seedTagLimit: els.seedTagLimit.value,
         skipExisting: els.skipExisting.checked,
         onlyAi: Boolean(els.onlyAiToggle && els.onlyAiToggle.checked),
+        mainScanAuto: Boolean(state.mainScanAuto),
         tags: state.tags,
         mode: state.mode,
         relatedBatch: els.relatedBatch.value,
@@ -4118,6 +4123,16 @@
     if (gap < 700) nextSimilarBatch();
   }
 
+  function maybeAutoLoadMore() {
+    if (!state.items.length || !state.itemsMode) return;
+    if (state.scanning || state.nextBusy || state.relatedBusy || state.scan.view || state.jobId) return;
+    if (state.relatedExhausted) return;
+    if (els.relatedNextTop && els.relatedNextTop.disabled) return;
+    if (window.scrollY <= 0) return;
+    const gap = document.documentElement.scrollHeight - (window.innerHeight + window.scrollY);
+    if (gap < 700) nextBatch();
+  }
+
   async function nextBatch() {
     if (state.mode === 'tag' || state.mode === 'user') {
       return nextTagBatch();
@@ -4565,8 +4580,9 @@
       browse.exhausted = Boolean(data.exhausted);
       browse.loaded = true;
       renderBrowseFeed();
-      const count = browse.source === 'users' ? browse.users.length : browse.items.length;
-      const unit = browse.source === 'users' ? '位画师' : '个作品';
+      const usersSource = browse.source === 'users' || browse.source === 'following';
+      const count = usersSource ? browse.users.length : browse.items.length;
+      const unit = usersSource ? '位画师' : '个作品';
       if (els.browseStatus) {
         els.browseStatus.textContent = count
           ? `已加载 ${count} ${unit}${browse.exhausted ? '（到底了）' : '，继续下滑看更多'}`
@@ -4917,8 +4933,16 @@
     const scrollTop = els.browseFeed.scrollTop;
     els.browseFeed.textContent = '';
     const frag = document.createDocumentFragment();
-    if (browse.source === 'users') {
+    if (browse.source === 'users' || browse.source === 'following') {
       browse.users.forEach((user) => frag.appendChild(browseUserCard(user)));
+      if (!browse.users.length) {
+        const empty = document.createElement('p');
+        empty.className = 'hint browse-empty';
+        empty.textContent = browse.source === 'following'
+          ? '还没有关注任何画师，先去 Pixiv 关注几位再回来'
+          : '这次没有推荐画师，换「关注画师」或稍后刷新';
+        frag.appendChild(empty);
+      }
     } else {
       const visible = browseVisibleItems();
       visible.forEach((item) => frag.appendChild(browseIllustCard(item)));
@@ -6141,25 +6165,63 @@
     updateStopAllVisibility();
   }
 
-  async function scanMainItems() {
+  function updateMainScanLabel() {
+    if (!els.mainScanBtn) return;
+    els.mainScanBtn.textContent = state.mainScanAuto
+      ? '扫描 AI 数据 · 开'
+      : '扫描 AI 数据';
+    els.mainScanBtn.setAttribute('aria-pressed', state.mainScanAuto ? 'true' : 'false');
+  }
+
+  function scheduleAutoMainScan() {
+    if (!state.mainScanAuto || state.mainScanning || !state.connected) return;
+    const pending = state.items.filter((item) => item.is_ai
+      && !state.mainVerdicts.has(item.id)
+      && !state.mainScanFailed.has(item.id));
+    if (!pending.length || state.mainScanTimer) return;
+    state.mainScanTimer = setTimeout(() => {
+      state.mainScanTimer = null;
+      scanMainItems(true);
+    }, 900);
+  }
+
+  async function toggleMainScanAuto() {
+    state.mainScanAuto = !state.mainScanAuto;
+    updateMainScanLabel();
+    saveSettings();
+    if (state.mainScanAuto) {
+      state.mainScanFailed.clear();
+      showToast('已开启：只扫描带 AI 标记的作品，新结果会自动继续');
+      await scanMainItems(false);
+    } else {
+      showToast('已关闭自动扫描 AI 数据');
+    }
+  }
+
+  async function scanMainItems(quiet = false) {
     if (state.mainScanning) return;
     if (!state.items.length) {
-      showToast('先扫描出作品，再检查残留');
+      if (!quiet) showToast('先扫描出作品，再扫描 AI 数据');
       return;
     }
     if (!state.connected) {
-      showToast('请先连接账号再扫描', 'error');
+      if (!quiet) showToast('请先连接账号再扫描', 'error');
       return;
     }
-    const targets = state.items.filter((item) => !state.mainVerdicts.has(item.id));
+    const targets = state.items.filter((item) => item.is_ai
+      && !state.mainVerdicts.has(item.id)
+      && !state.mainScanFailed.has(item.id));
     if (!targets.length) {
-      showToast('这些作品都扫过了');
+      if (!quiet) {
+        const aiCount = state.items.filter((item) => item.is_ai).length;
+        showToast(aiCount ? '这些 AI 作品都扫过了' : '当前结果没有带 AI 标记的作品，已跳过');
+      }
       return;
     }
     state.mainScanning = true;
     if (els.mainScanBtn) {
       els.mainScanBtn.disabled = true;
-      els.mainScanBtn.textContent = `扫描中 0/${targets.length}`;
+      els.mainScanBtn.textContent = `扫描 AI 数据 0/${targets.length}`;
     }
     let scanned = 0;
     let failed = 0;
@@ -6172,28 +6234,33 @@
         });
         const results = data.results || {};
         Object.keys(results).forEach((key) => {
-          state.mainVerdicts.set(Number(key), results[key]);
-          if (!results[key].ok) failed += 1;
+          const verdict = results[key];
+          state.mainVerdicts.set(Number(key), verdict);
+          if (!verdict.ok) {
+            state.mainScanFailed.add(Number(key));
+            failed += 1;
+          }
         });
         scanned += chunk.length;
-        if (els.mainScanBtn) els.mainScanBtn.textContent = `扫描中 ${Math.min(scanned, targets.length)}/${targets.length}`;
+        if (els.mainScanBtn) {
+          els.mainScanBtn.textContent = `扫描 AI 数据 ${Math.min(scanned, targets.length)}/${targets.length}`;
+        }
         renderGrid();
       }
-      const hits = state.items.filter((item) => {
-        const v = state.mainVerdicts.get(item.id);
-        return v && v.ok && v.ai;
+      const hits = targets.filter((item) => {
+        const verdict = state.mainVerdicts.get(item.id);
+        return verdict && verdict.ok && verdict.ai;
       }).length;
-      const summary = `第一页扫描完成：${hits} 个有数据残留${failed ? `，${failed} 个没扫成` : ''}`;
+      const summary = `AI 数据扫描完成：${hits} 个作品第一页带 AI 数据${failed ? `，${failed} 个没扫成` : ''}`;
       setScanState(summary, hits ? 'ok' : '');
-      showToast(summary);
+      if (!quiet) showToast(summary);
     } catch (err) {
       showToast(`扫描失败：${err.message}`, 'error');
     } finally {
       state.mainScanning = false;
-      if (els.mainScanBtn) {
-        els.mainScanBtn.disabled = false;
-        els.mainScanBtn.textContent = '扫描第一页残留';
-      }
+      if (els.mainScanBtn) els.mainScanBtn.disabled = false;
+      updateMainScanLabel();
+      scheduleAutoMainScan();
     }
   }
 
@@ -6206,6 +6273,7 @@
     state.relatedExhausted = false;
     state.relatedBatchNo = 0;
     state.mainVerdicts.clear();
+    state.mainScanFailed.clear();
     renderGrid();
     updateNextButton();
     if (state.mode === 'related') {
@@ -6250,6 +6318,7 @@
       els.filterEmpty.hidden = !(state.items.length > 0 && els.grid.children.length === 0);
     }
     updateDownloadButton();
+    scheduleAutoMainScan();
   }
 
   function buildCard(item) {
@@ -6404,14 +6473,11 @@
     const running = Boolean(state.jobId);
     const scanRunning = isScanRunning();
     const count = visibleMainItems().reduce((n, item) => n + (state.picked.get(item.id) ? 1 : 0), 0);
-    els.downloadBtn.disabled = running || scanRunning || !state.connected || count === 0;
+    const disabled = running || scanRunning || !state.connected || count === 0;
     if (!state.scanning) els.scanBtn.disabled = running || scanRunning;
-    els.downloadBtn.innerHTML = count > 0 && !running
-      ? `<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v9"/><path d="m6.2 8.6 3.8 3.8 3.8-3.8"/><path d="M4 15.5h12"/></svg>下载所选 ${count} 个`
-      : '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v9"/><path d="m6.2 8.6 3.8 3.8 3.8-3.8"/><path d="M4 15.5h12"/></svg>下载所选';
     els.cancelBtn.hidden = !running;
     if (els.downloadTopBtn) {
-      els.downloadTopBtn.disabled = els.downloadBtn.disabled;
+      els.downloadTopBtn.disabled = disabled;
       els.downloadTopBtn.textContent = count > 0 && !running ? `下载所选 ${count} 个` : '下载所选';
     }
   }
@@ -6440,7 +6506,7 @@
       setScanState(`已选 ${pickedItems.length} 个，超过单次上限 ${DOWNLOAD_LIMIT} 个`, 'error');
       return;
     }
-    els.downloadBtn.disabled = true;
+    if (els.downloadTopBtn) els.downloadTopBtn.disabled = true;
     setScanState(`准备下载 ${pickedItems.length} 个作品…`);
     try {
       const data = await api('/api/download', {
@@ -6486,7 +6552,14 @@
       clearTimeout(state.topProgressTimer);
       state.topProgressTimer = null;
     }
-    els.topProgress.hidden = !active;
+    els.topProgress.hidden = false;
+  }
+
+  function resetTopProgress() {
+    if (!els.topProgress) return;
+    if (els.topSpeed) els.topSpeed.textContent = '0.00';
+    if (els.topMeta) els.topMeta.textContent = '0/0';
+    if (els.topProgressFill) els.topProgressFill.style.width = '0%';
   }
 
   function resetProgress(totalWorks) {
@@ -6525,7 +6598,7 @@
         if (state.pollFailures >= 4) {
           state.jobId = null;
           els.dock.dataset.state = 'idle';
-          showTopProgress(false);
+          resetTopProgress();
           setScanState(`任务状态读取失败：${err.message}`, 'error');
           showToast(err.message, 'error');
           updateDownloadButton();
@@ -6689,7 +6762,7 @@
           : (job.state === 'cancelled' ? `已停止 ${done} 个` : '出错');
       }
       if (els.topProgressFill) els.topProgressFill.style.width = '100%';
-      state.topProgressTimer = setTimeout(() => showTopProgress(false), 6000);
+      state.topProgressTimer = setTimeout(resetTopProgress, 8000);
     }
     if (job.state === 'done') {
       els.speedValue.textContent = '0.00';
@@ -7672,9 +7745,8 @@
     els.openScanFolderBtn.addEventListener('click', openScanRoot);
     els.saveSearchBtn.addEventListener('click', saveCurrentSearch);
     if (els.refreshResultsBtn) els.refreshResultsBtn.addEventListener('click', refreshResults);
-    if (els.mainScanBtn) els.mainScanBtn.addEventListener('click', scanMainItems);
-    window.addEventListener('scroll', maybeAutoLoadSimilar, { passive: true });
-    els.downloadBtn.addEventListener('click', startDownload);
+    if (els.mainScanBtn) els.mainScanBtn.addEventListener('click', toggleMainScanAuto);
+    window.addEventListener('scroll', maybeAutoLoadMore, { passive: true });
     if (els.downloadTopBtn) els.downloadTopBtn.addEventListener('click', startDownload);
     els.cancelBtn.addEventListener('click', cancelJob);
     els.retryFailedBtn.addEventListener('click', retryFailedDownloads);

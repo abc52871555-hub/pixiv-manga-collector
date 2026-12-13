@@ -111,6 +111,19 @@ class FakeBrowseClient:
         } for index in range(5)]
         return {"user_previews": users, "next_url": None}
 
+    def user_following(self, user_id, offset=0, budget=None):
+        self.calls.append(("following", user_id, offset))
+        users = [{
+            "user": {
+                "id": 2000 + offset + index,
+                "name": f"关注画师{offset + index}",
+                "account": f"follow{offset + index}",
+                "profile_image_urls": {"medium": "https://i.pximg.net/u.jpg"},
+            },
+            "illusts": [{"id": 1, "image_urls": {"square_medium": "https://i.pximg.net/s.jpg"}}],
+        } for index in range(5)]
+        return {"user_previews": users, "next_url": None}
+
     def search_illust(self, word, sort="date_desc", budget=None, page_url=None):
         self.calls.append(("tag", word, bool(page_url)))
         if word not in ("AI生成", "AIイラスト"):
@@ -149,6 +162,7 @@ class BrowseTest(unittest.TestCase):
         library_index.index(self._tmp.name, db_path=os.path.join(self._tmp.name, "t.db"))
         self.client = FakeBrowseClient()
         server.STATE.client = self.client
+        self.client.user = {"id": 777, "name": "测试账号"}
         server._TRENDING_CACHE["at"] = 0
         server._TRENDING_CACHE["items"] = []
 
@@ -172,6 +186,13 @@ class BrowseTest(unittest.TestCase):
         self.assertEqual(data["source"], "ranking")
         self.assertEqual(len(data["items"]), 20)
         self.assertFalse(data["exhausted"])
+
+    def test_following_artists(self):
+        data, _warnings = self._call(source="following", limit=20)
+        self.assertEqual(data["mode"], "browse")
+        self.assertGreaterEqual(len(data["users"]), 5)
+        self.assertEqual(data["users"][0]["id"], 2000)
+        self.assertTrue(any(call[0] == "following" and call[1] == 777 for call in self.client.calls))
 
     def test_ranking_drains_every_page(self):
         seen = []

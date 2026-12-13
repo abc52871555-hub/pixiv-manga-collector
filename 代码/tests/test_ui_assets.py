@@ -134,6 +134,15 @@ class UiAssetsTest(unittest.TestCase):
         self.assertIn('id="onlyAiToggle"', self.html)
         self.assertIn('id="filterEmpty"', self.html)
         self.assertIn('visibleMainItems', self.js)
+        self.assertNotIn('id="topProgress" hidden', self.html)
+        self.assertNotIn('id="downloadBtn"', self.html)
+        self.assertEqual(self.html.count('id="onlyAiToggle"'), 1)
+
+    def test_main_scan_is_ai_only(self):
+        self.assertIn('id="mainScanBtn"', self.html)
+        self.assertIn('扫描 AI 数据', self.html)
+        self.assertIn('mainScanAuto', self.js)
+        self.assertIn('item.is_ai', self.js)
 
     def test_main_menu_has_browse_actions(self):
         for key in ('bookmarkPublic', 'bookmarkPrivate', 'follow', 'block', 'copyTags'):

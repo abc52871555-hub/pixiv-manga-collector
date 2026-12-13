@@ -2343,3 +2343,16 @@ input[type="range"] {
     min-height: 160px;
   }
 }
+
+/* 结果区头部：下滑时固定，工具条不划走 */
+.ws-head {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  padding: 10px 2px 8px;
+  background: color-mix(in srgb, var(--paper) 94%, transparent);
+  backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--line);
+}
+
+.ws-ai-filter { white-space: nowrap; }
