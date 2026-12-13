@@ -98,15 +98,37 @@ class UiAssetsTest(unittest.TestCase):
         self.assertIn('id="menuPrefsMain"', self.html)
         self.assertIn('data-settings-tab="menus"', self.html)
         self.assertIn('id="settingsMenus"', self.html)
-        # 账号 / 背景不再用顶栏弹层
+        # 账号 / 背景不再用顶栏弹层，账号完全进设置
         self.assertNotIn('id="accountPop"', self.html)
         self.assertNotIn('id="bgBtn"', self.html)
+        self.assertNotIn('id="account"', self.html)
+        self.assertIn('id="accountState"', self.html)
         self.assertIn("pixiv-context-menus", self.js)
         self.assertIn("addWorkIdToGrab", self.js)
         self.assertIn("addWorkTagsToGrab", self.js)
         # 两个菜单分别定义
         self.assertIn("BROWSE_MENU_DEFS", self.js)
         self.assertIn("MAIN_MENU_DEFS", self.js)
+
+    def test_appearance_panel(self):
+        self.assertIn('id="appearanceBtn"', self.html)
+        self.assertIn('id="appearancePop"', self.html)
+        self.assertIn('id="presetList"', self.html)
+        self.assertIn('id="appearanceReset"', self.html)
+        self.assertIn('saveAppearancePreset', self.js)
+        self.assertIn('setupAppearancePanel', self.js)
+
+    def test_merged_works_tab(self):
+        self.assertIn('id="tabWorks"', self.html)
+        self.assertNotIn('id="tabTag"', self.html)
+        self.assertNotIn('id="tabSimilar"', self.html)
+        self.assertIn('syncWorksModeFromIds', self.js)
+
+    def test_scan_button_moved_to_header(self):
+        scan_index = self.html.index('id="scanBtn"')
+        tools_index = self.html.index('class="ws-tools"')
+        self.assertGreater(scan_index, tools_index)
+        self.assertNotIn('id="scanBtn"', self.html[scan_index + 20:])
 
     def test_p0_consistency(self):
         # 拉黑/筛选要同时作用到后端

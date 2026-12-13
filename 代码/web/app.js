@@ -16,9 +16,16 @@
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
   const els = {
-    account: $('#account'),
-    accountWrap: $('#accountWrap'),
+    accountState: $('#accountState'),
     settingsBtn: $('#settingsBtn'),
+    appearanceBtn: $('#appearanceBtn'),
+    appearancePop: $('#appearancePop'),
+    appearanceBody: $('#appearanceBody'),
+    appearanceReset: $('#appearanceReset'),
+    presetName: $('#presetName'),
+    presetSaveBtn: $('#presetSaveBtn'),
+    presetList: $('#presetList'),
+    presetHint: $('#presetHint'),
     appSettings: $('#appSettings'),
     appSettingsClose: $('#appSettingsClose'),
     menuPrefsBrowse: $('#menuPrefsBrowse'),
@@ -46,7 +53,6 @@
     railCollapse: $('#railCollapse'),
     railExpand: $('#railExpand'),
     accountPopHint: $('#accountPopHint'),
-    accountName: $('#accountName'),
     keySource: $('#keySource'),
     tokenInput: $('#tokenInput'),
     toggleToken: $('#toggleToken'),
@@ -127,8 +133,7 @@
     extractFinishBtn: $('#extractFinishBtn'),
     keySourceList: $('#keySourceList'),
     refreshSourcesBtn: $('#refreshSourcesBtn'),
-    tabTag: $('#tabTag'),
-    tabSimilar: $('#tabSimilar'),
+    tabWorks: $('#tabWorks'),
     tabRelated: $('#tabRelated'),
     tabAuthor: $('#tabAuthor'),
     panelAuthor: $('#panelAuthor'),
@@ -197,6 +202,7 @@
     relatedStartBtn: $('#relatedStartBtn'),
     relatedNextBtn: $('#relatedNextBtn'),
     relatedNextTop: $('#relatedNextTop'),
+    panelWorks: $('#panelWorks'),
     panelTag: $('#panelTag'),
     panelSimilar: $('#panelSimilar'),
     tagInput: $('#tagInput'),
@@ -383,6 +389,8 @@
     blockedAuthorNames: new Map(),
     mainVerdicts: new Map(),
     mainScanning: false,
+    appearancePresets: [],
+    presetLimit: 3,
     ui: { blur: 0, glassBlur: 0, maskBlur: 0, cardAlpha: 1, btnAlpha: 1, font: 'default', hasBg: false, bgUrl: '' },
     resultSummaryText: '还没有结果',
     extractSession: null,
@@ -758,11 +766,15 @@
   /* ── 账号连接 ───────────────────────────────────── */
 
   function renderAccount() {
+    const displayName = state.connected && state.user
+      ? (state.user.name || state.user.account || '已连接')
+      : '未连接';
+    if (els.accountState) {
+      els.accountState.textContent = state.connected ? `已连接 ${displayName}` : '未连接';
+      els.accountState.dataset.tone = state.connected ? 'ok' : '';
+    }
     if (state.connected && state.user) {
-      els.account.dataset.state = 'online';
-      els.accountName.textContent = state.user.name || state.user.account || '已连接';
-      els.accountName.title = `@${state.user.account || ''}`;
-      els.connectNote.textContent = `已连接 ${state.user.name || ''}。密钥只留在本机内存中。`;
+      els.connectNote.textContent = `已连接 ${displayName}。密钥只留在本机内存中。`;
       els.connectNote.dataset.tone = 'ok';
       els.connectBtn.textContent = '重新连接';
       if (els.accountPopHint) {
@@ -770,9 +782,6 @@
       }
       setScanState('账号已就绪，可以开始扫描。');
     } else {
-      els.account.dataset.state = 'offline';
-      els.accountName.textContent = '未连接';
-      els.accountName.title = '';
       els.connectNote.textContent = '密钥仅保存在本机，不会上传到任何第三方。';
       delete els.connectNote.dataset.tone;
       els.connectBtn.textContent = '连接账号';
@@ -785,7 +794,6 @@
 
   const SETTINGS_TAB_BY_SECTION = {
     settingsAccount: 'account',
-    settingsAppearance: 'appearance',
     settingsMenus: 'menus',
   };
 
@@ -793,7 +801,7 @@
     const tabs = document.querySelectorAll('#appSettings [data-settings-tab]');
     const panels = document.querySelectorAll('#appSettings [data-settings-panel]');
     if (!tabs.length) return;
-    const safe = ['account', 'appearance', 'menus'].includes(name) ? name : 'account';
+    const safe = ['account', 'menus'].includes(name) ? name : 'account';
     tabs.forEach((tab) => {
       const on = tab.dataset.settingsTab === safe;
       tab.classList.toggle('is-active', on);
@@ -807,6 +815,182 @@
         localStorage.setItem('pixiv-settings-tab', safe);
       } catch { /* 隐私模式忽略 */ }
     }
+  }
+
+  /* ── 外观面板（字体 / 背景 / 预设） ─────────────── */
+
+  function openAppearance(open) {
+    if (!els.appearancePop || !els.appearanceBtn) return;
+    els.appearancePop.hidden = !open;
+    els.appearanceBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (open) loadAppearancePresets();
+  }
+
+  function resetAppearanceDefaults() {
+    state.ui.blur = 0;
+    state.ui.glassBlur = 0;
+    state.ui.maskBlur = 0;
+    state.ui.cardAlpha = 1;
+    state.ui.btnAlpha = 1;
+    state.ui.font = 'default';
+    applyUiAppearance();
+    saveUiAppearance();
+    showToast('外观参数已恢复默认（背景图保留）');
+  }
+
+  function appearanceSettingsSnapshot() {
+    return {
+      blur: state.ui.blur,
+      glassBlur: state.ui.glassBlur,
+      maskBlur: state.ui.maskBlur,
+      cardAlpha: state.ui.cardAlpha,
+      btnAlpha: state.ui.btnAlpha,
+      font: state.ui.font || 'default',
+    };
+  }
+
+  function renderAppearancePresets() {
+    if (!els.presetList) return;
+    els.presetList.textContent = '';
+    const presets = state.appearancePresets || [];
+    if (!presets.length) {
+      const empty = document.createElement('p');
+      empty.className = 'preset-empty';
+      empty.textContent = '还没有预设。调好外观和背景后点「保存当前」。';
+      els.presetList.appendChild(empty);
+    }
+    presets.forEach((preset) => {
+      const row = document.createElement('div');
+      row.className = 'preset-item';
+      const name = document.createElement('span');
+      name.className = 'preset-name';
+      name.textContent = preset.name || '未命名';
+      name.title = preset.hasBg ? '包含背景图' : '只有参数，不含背景图';
+      const applyBtn = document.createElement('button');
+      applyBtn.type = 'button';
+      applyBtn.className = 'btn btn-outline btn-sm';
+      applyBtn.textContent = '应用';
+      applyBtn.addEventListener('click', () => applyAppearancePreset(preset.id));
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'btn btn-quiet btn-sm';
+      delBtn.textContent = '删除';
+      delBtn.addEventListener('click', () => deleteAppearancePreset(preset.id));
+      row.append(name, applyBtn, delBtn);
+      els.presetList.appendChild(row);
+    });
+    if (els.presetSaveBtn) {
+      els.presetSaveBtn.disabled = presets.length >= (state.presetLimit || 3);
+    }
+    if (els.presetHint) {
+      els.presetHint.textContent = `背景 + 参数，最多 ${state.presetLimit || 3} 个`;
+    }
+  }
+
+  async function loadAppearancePresets() {
+    try {
+      const data = await api('/api/ui/presets');
+      state.appearancePresets = Array.isArray(data.presets) ? data.presets : [];
+      state.presetLimit = Number(data.limit) || 3;
+      renderAppearancePresets();
+    } catch (err) {
+      showToast(`读取外观预设失败：${err.message}`, 'error');
+    }
+  }
+
+  async function saveAppearancePreset() {
+    const name = (els.presetName && els.presetName.value ? els.presetName.value : '').trim();
+    try {
+      const data = await api('/api/ui/presets/save', {
+        method: 'POST',
+        body: { name, settings: appearanceSettingsSnapshot() },
+      });
+      state.appearancePresets = Array.isArray(data.presets) ? data.presets : [];
+      renderAppearancePresets();
+      if (els.presetName) els.presetName.value = '';
+      showToast('外观预设已保存（含当前背景图）');
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  }
+
+  async function applyAppearancePreset(presetId) {
+    try {
+      const data = await api('/api/ui/presets/apply', {
+        method: 'POST',
+        body: { id: presetId },
+      });
+      const settings = data.settings || {};
+      if (Number.isFinite(settings.blur)) state.ui.blur = clampNumber(settings.blur, 0, 24);
+      if (Number.isFinite(settings.glassBlur)) state.ui.glassBlur = clampNumber(settings.glassBlur, 0, 24);
+      if (Number.isFinite(settings.maskBlur)) state.ui.maskBlur = clampNumber(settings.maskBlur, 0, 24);
+      if (Number.isFinite(settings.cardAlpha)) state.ui.cardAlpha = clampNumber(settings.cardAlpha, 0, 1);
+      if (Number.isFinite(settings.btnAlpha)) state.ui.btnAlpha = clampNumber(settings.btnAlpha, 0, 1);
+      if (settings.font === 'kuaile' || settings.font === 'default') state.ui.font = settings.font;
+      applyUiAppearance();
+      saveUiAppearance();
+      await probeBackground();
+      showToast('已应用外观预设');
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  }
+
+  async function deleteAppearancePreset(presetId) {
+    if (!window.confirm('删除这个外观预设？')) return;
+    try {
+      const data = await api('/api/ui/presets/delete', {
+        method: 'POST',
+        body: { id: presetId },
+      });
+      state.appearancePresets = Array.isArray(data.presets) ? data.presets : [];
+      renderAppearancePresets();
+      showToast('预设已删除');
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  }
+
+  function bindAppearancePanel() {
+    if (!els.appearanceBtn || !els.appearancePop) return;
+    els.appearanceBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      openAppearance(els.appearancePop.hidden);
+    });
+    document.addEventListener('click', (event) => {
+      if (!els.appearancePop || els.appearancePop.hidden) return;
+      if (event.target && event.target.closest && event.target.closest('#appearanceWrap')) return;
+      openAppearance(false);
+    });
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && els.appearancePop && !els.appearancePop.hidden) {
+        openAppearance(false);
+      }
+    });
+    if (els.appearanceReset) els.appearanceReset.addEventListener('click', resetAppearanceDefaults);
+    if (els.presetSaveBtn) els.presetSaveBtn.addEventListener('click', saveAppearancePreset);
+    if (els.presetName) {
+      els.presetName.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          saveAppearancePreset();
+        }
+      });
+    }
+  }
+
+  function setupAppearancePanel() {
+    const section = document.getElementById('settingsAppearance');
+    if (section && els.appearanceBody) {
+      section.removeAttribute('hidden');
+      section.removeAttribute('data-settings-panel');
+      section.classList.remove('key-dialog-section');
+      const heading = section.querySelector('h3');
+      if (heading) heading.remove();
+      els.appearanceBody.appendChild(section);
+    }
+    bindAppearancePanel();
+    loadAppearancePresets();
   }
 
   function openAppSettings(sectionId) {
@@ -827,9 +1011,6 @@
   function bindAppSettings() {
     if (els.settingsBtn) {
       els.settingsBtn.addEventListener('click', () => openAppSettings());
-    }
-    if (els.account) {
-      els.account.addEventListener('click', () => openAppSettings('settingsAccount'));
     }
     if (els.appSettingsClose && els.appSettings) {
       els.appSettingsClose.addEventListener('click', () => els.appSettings.close());
@@ -1191,8 +1372,10 @@
       renderAccount();
       els.connectNote.textContent = err.message;
       els.connectNote.dataset.tone = 'error';
-      els.account.dataset.state = 'error';
-      els.accountName.textContent = '连接失败';
+      if (els.accountState) {
+        els.accountState.textContent = '连接失败';
+        els.accountState.dataset.tone = 'error';
+      }
       showToast(err.message, 'error');
     } finally {
       els.connectBtn.disabled = false;
@@ -3108,24 +3291,33 @@
 
   /* ── 方向切换 ───────────────────────────────────── */
 
+  function preferredWorksMode() {
+    return state.ids.length ? 'similar' : 'tag';
+  }
+
+  function syncWorksModeFromIds() {
+    if (state.mode !== 'tag' && state.mode !== 'similar') return;
+    const wanted = preferredWorksMode();
+    if (wanted !== state.mode) setMode(wanted, false);
+  }
+
   function setMode(mode, persist = true) {
     if (mode !== 'tag' && mode !== 'similar' && mode !== 'related' && mode !== 'user') return;
     state.mode = mode;
-    const isTag = mode === 'tag';
+    const isWorks = mode === 'tag' || mode === 'similar';
     const isRelated = mode === 'related';
     const isUser = mode === 'user';
-    els.tabTag.classList.toggle('is-active', isTag);
-    els.tabSimilar.classList.toggle('is-active', mode === 'similar');
+    els.tabWorks.classList.toggle('is-active', isWorks);
     els.tabRelated.classList.toggle('is-active', isRelated);
     els.tabAuthor.classList.toggle('is-active', isUser);
-    els.tabTag.setAttribute('aria-selected', String(isTag));
-    els.tabSimilar.setAttribute('aria-selected', String(mode === 'similar'));
+    els.tabWorks.setAttribute('aria-selected', String(isWorks));
     els.tabRelated.setAttribute('aria-selected', String(isRelated));
     els.tabAuthor.setAttribute('aria-selected', String(isUser));
-    els.panelTag.hidden = !isTag;
-    els.panelSimilar.hidden = !(mode === 'similar' || isRelated);
+    els.panelWorks.hidden = isUser;
+    els.panelTag.hidden = isRelated;
+    els.panelSimilar.hidden = isUser;
     els.panelAuthor.hidden = !isUser;
-    els.similarTagOptions.hidden = isRelated;
+    els.similarTagOptions.hidden = isRelated || mode === 'tag';
     els.relatedOptions.hidden = !isRelated;
     els.scanBtn.hidden = isRelated;
     els.relatedStartBtn.hidden = !isRelated;
@@ -3135,9 +3327,9 @@
     if (els.idNote) {
       els.idNote.textContent = isRelated
         ? '从种子作品的相关推荐开始，一层层往下找；每次「下一批」继续抓没出现过的作品。'
-        : '从 2 到 10 个作品里提取画风标签，再按标签相似度寻找同风格作品。';
+        : '可选：从 2 到 10 个作品里提取画风标签。填了 ID 会同时用作品标签和上面的手动标签找相似；不填就是按标签搜索。';
     }
-    if (isTag) {
+    if (isTagOrSimilar(mode)) {
       els.seedNote.hidden = true;
       els.seedNote.textContent = '';
     }
@@ -3145,7 +3337,7 @@
     if (isUser) {
       els.seedNote.hidden = true;
       els.seedNote.textContent = '';
-    } else if (isTag) {
+    } else if (mode === 'tag') {
       renderSeedPreview();
     } else {
       scheduleSeedPreview();
@@ -3154,11 +3346,18 @@
     if (persist) saveSettings();
   }
 
+  function isTagOrSimilar(mode) {
+    return mode === 'tag' || mode === 'similar';
+  }
+
   function bindTabs() {
-    const tabs = [els.tabTag, els.tabSimilar, els.tabRelated, els.tabAuthor];
-    const modes = ['tag', 'similar', 'related', 'user'];
+    const tabs = [els.tabWorks, els.tabRelated, els.tabAuthor];
+    const modes = ['works', 'related', 'user'];
     tabs.forEach((tab, index) => {
-      tab.addEventListener('click', () => setMode(modes[index]));
+      tab.addEventListener('click', () => {
+        if (modes[index] === 'works') setMode(preferredWorksMode());
+        else setMode(modes[index]);
+      });
       tab.addEventListener('keydown', (ev) => {
         if (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight') return;
         ev.preventDefault();
@@ -3729,7 +3928,7 @@
     const isUser = state.mode === 'user';
     return {
       mode: state.mode,
-      tags: state.mode === 'tag' ? state.tags : [],
+      tags: (state.mode === 'tag' || state.mode === 'similar') ? state.tags : [],
       ids: (state.mode === 'similar' || state.mode === 'related') ? state.ids : [],
       user_id: isUser ? authorIdFromInput() : 0,
       ...r18Payload(),
@@ -7177,10 +7376,12 @@
     loadUiAppearance();
     loadSavedInputs();
     loadSavedSearches();
+    syncWorksModeFromIds();
     bindTabs();
     bindIdAction();
     bindStopAll();
     bindAppSettings();
+    setupAppearancePanel();
     bindRailNav();
     bindFilterCollapse();
     bindBrowseViewer();
@@ -7375,7 +7576,10 @@
     if (els.excludeR18G) els.excludeR18G.addEventListener('change', saveSettings);
     els.bookmarkInput.addEventListener('change', saveSettings);
     $$('input[name="workType"]').forEach((el) => el.addEventListener('change', saveSettings));
-    els.idInput.addEventListener('input', renderIdChips);
+    els.idInput.addEventListener('input', () => {
+      renderIdChips();
+      syncWorksModeFromIds();
+    });
     window.addEventListener('resize', () => drawSpark(state.sparkPoints, 0));
 
     try {

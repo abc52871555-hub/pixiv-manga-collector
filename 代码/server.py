@@ -2532,6 +2532,136 @@ def api_ui_background_clear():
     return {"ok": True, "removed": removed}
 
 
+UI_PRESET_LIMIT = 3
+UI_PRESET_SETTING_KEYS = ("blur", "glassBlur", "maskBlur", "cardAlpha", "btnAlpha", "font")
+
+
+def _preset_root():
+    folder = os.path.join(_ui_dir(), "presets")
+    os.makedirs(folder, exist_ok=True)
+    return folder
+
+
+def _preset_bg_path(folder):
+    for ext in BACKGROUND_EXT_TYPES:
+        path = os.path.join(folder, "background" + ext)
+        if os.path.isfile(path):
+            return path
+    return ""
+
+
+def _read_preset_meta(folder):
+    meta_path = os.path.join(folder, "meta.json")
+    try:
+        with open(meta_path, "r", encoding="utf-8") as handle:
+            meta = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    return meta if isinstance(meta, dict) else None
+
+
+def _list_presets():
+    root = _preset_root()
+    presets = []
+    for name in os.listdir(root):
+        folder = os.path.join(root, name)
+        if not os.path.isdir(folder):
+            continue
+        meta = _read_preset_meta(folder)
+        if not meta:
+            continue
+        presets.append({
+            "id": str(meta.get("id") or name),
+            "name": str(meta.get("name") or "未命名"),
+            "created": float(meta.get("created") or 0),
+            "hasBg": bool(_preset_bg_path(folder)),
+            "settings": meta.get("settings") if isinstance(meta.get("settings"), dict) else {},
+        })
+    presets.sort(key=lambda item: item.get("created") or 0)
+    return presets
+
+
+def _clean_preset_settings(settings):
+    result = {}
+    if not isinstance(settings, dict):
+        return result
+    for key in ("blur", "glassBlur", "maskBlur"):
+        value = settings.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            result[key] = int(max(0, min(24, round(value))))
+    for key in ("cardAlpha", "btnAlpha"):
+        value = settings.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            result[key] = round(max(0.0, min(1.0, float(value))), 3)
+    font = str(settings.get("font") or "default")
+    result["font"] = "kuaile" if font == "kuaile" else "default"
+    return result
+
+
+def api_ui_presets_list():
+    return {"ok": True, "limit": UI_PRESET_LIMIT, "presets": _list_presets()}
+
+
+def api_ui_presets_save(payload):
+    name = str(payload.get("name") or "").strip()[:24] or "未命名"
+    settings = _clean_preset_settings(payload.get("settings"))
+    if len(_list_presets()) >= UI_PRESET_LIMIT:
+        raise PixivError(f"最多保存 {UI_PRESET_LIMIT} 个预设，先删一个再存", 400)
+    preset_id = uuid.uuid4().hex[:8]
+    folder = os.path.join(_preset_root(), preset_id)
+    os.makedirs(folder, exist_ok=True)
+    current_bg = find_ui_background()
+    if current_bg:
+        ext = os.path.splitext(current_bg)[1].lower() or ".png"
+        shutil.copyfile(current_bg, os.path.join(folder, "background" + ext))
+    meta = {
+        "id": preset_id,
+        "name": name,
+        "created": time.time(),
+        "settings": settings,
+    }
+    with open(os.path.join(folder, "meta.json"), "w", encoding="utf-8") as handle:
+        json.dump(meta, handle, ensure_ascii=False, indent=2)
+    safe_print(f"[界面] 已保存外观预设「{name}」（{preset_id}）", flush=True)
+    return {"ok": True, "id": preset_id, "presets": _list_presets()}
+
+
+def api_ui_presets_apply(payload):
+    preset_id = re.sub(r"[^0-9a-fA-F]", "", str(payload.get("id") or ""))
+    if not preset_id:
+        raise PixivError("预设 ID 无效", 400)
+    folder = os.path.join(_preset_root(), preset_id)
+    meta = _read_preset_meta(folder)
+    if not meta:
+        raise PixivError("预设不存在", 404)
+    preset_bg = _preset_bg_path(folder)
+    if preset_bg:
+        for name in os.listdir(_ui_dir()):
+            if name.startswith("background."):
+                try:
+                    os.remove(os.path.join(_ui_dir(), name))
+                except OSError:
+                    pass
+        ext = os.path.splitext(preset_bg)[1].lower() or ".png"
+        shutil.copyfile(preset_bg, os.path.join(_ui_dir(), "background" + ext))
+    safe_print(f"[界面] 已应用外观预设「{meta.get('name')}」", flush=True)
+    return {
+        "ok": True,
+        "settings": _clean_preset_settings(meta.get("settings")),
+        "hasBg": bool(preset_bg),
+    }
+
+
+def api_ui_presets_delete(payload):
+    preset_id = re.sub(r"[^0-9a-fA-F]", "", str(payload.get("id") or ""))
+    if not preset_id:
+        raise PixivError("预设 ID 无效", 400)
+    folder = os.path.join(_preset_root(), preset_id)
+    if os.path.isdir(folder):
+        shutil.rmtree(folder, ignore_errors=True)
+    return {"ok": True, "presets": _list_presets()}
+
+
 # ---------------------------------------------------------------------------
 # 预览：只取指定作品
 # ---------------------------------------------------------------------------
@@ -2655,7 +2785,8 @@ def preview_by_similar(client, payload, budget, warnings):
                 continue
             tag_seed_ids.setdefault(name, set()).add(work_id)
 
-    if not tag_seed_ids:
+    manual_tags = [t for t in parse_tags(payload.get("tags"))[:10] if not _is_generic_tag(t)]
+    if not tag_seed_ids and not manual_tags:
         warnings.append("种子作品没有可用的特征标签，只能依赖相关推荐")
     tag_weights = {}
     for name, holders in tag_seed_ids.items():
@@ -2664,6 +2795,9 @@ def preview_by_similar(client, payload, budget, warnings):
         if _is_style_tag(name):
             weight += 0.5
         tag_weights[name] = min(2.0, weight)
+    # 手动标签和种子标签一起用：手动标签代表明确意图，权重给高一点
+    for name in manual_tags:
+        tag_weights[name] = max(tag_weights.get(name, 0.0), 1.4)
     total_weight = sum(tag_weights.values()) or 1.0
 
     seed_tags = []
@@ -2671,7 +2805,7 @@ def preview_by_similar(client, payload, budget, warnings):
         seed_tags.append({
             "name": name,
             "weight": round(weight, 3),
-            "count": len(tag_seed_ids[name]),
+            "count": len(tag_seed_ids.get(name, ())),
             "style": _is_style_tag(name),
         })
 
@@ -6502,6 +6636,9 @@ class Handler(BaseHTTPRequestHandler):
                 body = handle.read()
             self._send_bytes(body, BACKGROUND_EXT_TYPES.get(ext, "application/octet-stream"), cache="no-store")
             return
+        if path == "/api/ui/presets":
+            self._send_json(api_ui_presets_list())
+            return
         if path == "/api/input/file":
             body, ctype = api_input_file((query.get("p") or [""])[0])
             self._send_bytes(body, ctype, cache="private, max-age=600")
@@ -6615,6 +6752,15 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/ui/background/clear":
             self._send_json(api_ui_background_clear())
+            return
+        if path == "/api/ui/presets/save":
+            self._send_json(api_ui_presets_save(self._read_json()))
+            return
+        if path == "/api/ui/presets/apply":
+            self._send_json(api_ui_presets_apply(self._read_json()))
+            return
+        if path == "/api/ui/presets/delete":
+            self._send_json(api_ui_presets_delete(self._read_json()))
             return
         if path == "/api/stop-all":
             self._send_json(api_stop_all())

@@ -22,16 +22,34 @@
     </div>
   </div>
   <div class="topbar-right">
-    <div class="account-wrap" id="accountWrap">
-      <button class="account" id="account" type="button" data-state="offline" title="账号状态（点一下打开设置）">
-        <span class="account-label">账号</span>
-        <span class="account-name" id="accountName">未连接</span>
-      </button>
-    </div>
     <button class="btn btn-quiet" id="settingsBtn" type="button" title="设置：账号 / 字体 / 背景 / 右键菜单">
       <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="2.6"/><path d="M10 2.8v2.4M10 14.8v2.4M2.8 10h2.4M14.8 10h2.4M4.9 4.9l1.7 1.7M13.4 13.4l1.7 1.7M15.1 4.9l-1.7 1.7M6.6 13.4l-1.7 1.7"/></svg>
       设置
     </button>
+    <div class="appearance-wrap" id="appearanceWrap">
+      <button class="btn btn-quiet" id="appearanceBtn" type="button" title="字体、背景与透明度" aria-expanded="false" aria-controls="appearancePop">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M10 3a7 7 0 0 0 0 14c1.2 0 1.8-.8 1.8-1.8 0-.9-.6-1.4-.6-2.2 0-1 .8-1.8 1.9-1.8H15A2 2 0 0 0 17 9c0-3.3-3.1-6-7-6Z"/><circle cx="7" cy="8" r=".8"/><circle cx="10" cy="6.5" r=".8"/><circle cx="13" cy="8" r=".8"/></svg>
+        外观
+      </button>
+      <div class="appearance-pop" id="appearancePop" hidden>
+        <div class="appearance-head">
+          <h3>外观</h3>
+          <button class="btn btn-quiet btn-sm" id="appearanceReset" type="button" title="把字体、模糊、透明度恢复默认（背景图保留）">恢复默认</button>
+        </div>
+        <div id="appearanceBody"></div>
+        <div class="preset-block">
+          <div class="preset-head">
+            <span class="field-label">外观预设</span>
+            <span class="hint" id="presetHint">背景 + 参数，最多 3 个</span>
+          </div>
+          <div class="preset-save-row">
+            <input id="presetName" type="text" maxlength="24" autocomplete="off" placeholder="预设名字，例如：夜间">
+            <button class="btn btn-outline btn-sm" id="presetSaveBtn" type="button">保存当前</button>
+          </div>
+          <div class="preset-list" id="presetList"></div>
+        </div>
+      </div>
+    </div>
     <button class="btn btn-quiet" id="libraryBtn" type="button" title="查看已下载的图片">
       <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="4" width="6" height="7" rx="1"/><rect x="11" y="4" width="6" height="7" rx="1"/><rect x="3" y="13" width="6" height="3" rx="1"/><rect x="11" y="13" width="6" height="3" rx="1"/></svg>
       下载库
@@ -75,14 +93,15 @@
         <h2 id="dirTitle">抓取方向</h2>
       </div>
       <div class="tabs" role="tablist" aria-label="抓取方向">
-        <button class="tab is-active" id="tabTag" role="tab" aria-selected="true" aria-controls="panelTag" type="button">按标签搜索</button>
-        <button class="tab" id="tabSimilar" role="tab" aria-selected="false" aria-controls="panelSimilar" type="button">按作品找相似</button>
-        <button class="tab" id="tabRelated" role="tab" aria-selected="false" aria-controls="panelSimilar" type="button">相关推荐</button>
+        <button class="tab is-active" id="tabWorks" role="tab" aria-selected="true" aria-controls="panelWorks" type="button">找作品</button>
+        <button class="tab" id="tabRelated" role="tab" aria-selected="false" aria-controls="panelWorks" type="button">相关推荐</button>
         <button class="tab" id="tabAuthor" role="tab" aria-selected="false" aria-controls="panelAuthor" type="button">按作者</button>
         <button class="tab tab-launch" id="tabBrowse" type="button" title="打开逛逛窗口">逛逛 ↗</button>
       </div>
 
-      <div class="tab-panel" id="panelTag" role="tabpanel" aria-labelledby="tabTag">
+      <div class="tab-panel" id="panelWorks" role="tabpanel" aria-labelledby="tabWorks">
+      <p class="field-note merged-hint">只填标签＝按标签搜索；填作品 ID＝从这些作品提取画风再找相似（也可以再补几个标签）；选「只取这些」就只取填的 ID。</p>
+      <div class="work-section" id="panelTag">
         <div class="field">
           <label for="tagInput">标签</label>
           <div class="input-row">
@@ -100,10 +119,10 @@
         </div>
       </div>
 
-      <div class="tab-panel" id="panelSimilar" role="tabpanel" aria-labelledby="tabSimilar" hidden>
+      <div class="work-section" id="panelSimilar">
         <div class="field">
           <div class="field-label-row">
-            <label for="idInput">作品 ID</label>
+            <label for="idInput">作品 ID（可选）</label>
             <button class="btn btn-outline btn-sm save-input-btn" id="saveIdsBtn" type="button" title="保存输入框里的作品 ID；输入框为空时保存当前已选 ID">保存</button>
           </div>
           <div class="mode-switch" id="idActionSwitch" role="group" aria-label="作品 ID 的用法">
@@ -126,7 +145,7 @@
           </div>
           <div class="seed-grid" id="seedGrid"></div>
         </div>
-        <div class="row-between compact" id="similarTagOptions">
+        <div class="row-between compact" id="similarTagOptions" hidden>
           <label class="check">
             <input type="checkbox" id="includeRelated" checked>
             <span class="check-box" aria-hidden="true"></span>
@@ -156,6 +175,7 @@
         </div>
       </div>
 
+      </div>
       <div class="tab-panel" id="panelAuthor" role="tabpanel" aria-labelledby="tabAuthor" hidden>
         <div class="field">
           <label for="authorInput">作者 ID 或主页链接</label>
@@ -320,10 +340,6 @@
       </div>
 
       <div class="actions">
-        <button class="btn btn-primary btn-wide" id="scanBtn" type="button">
-          <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="9" cy="9" r="5.5"/><path d="m13.2 13.2 3.6 3.6"/></svg>
-          扫描匹配作品
-        </button>
         <button class="btn btn-primary btn-wide" id="relatedStartBtn" type="button" hidden>
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h7"/><path d="m8.5 6.5 3.5 3.5-3.5 3.5"/><path d="M14 5v10"/></svg>
           按相关推荐往下搜
@@ -347,6 +363,10 @@
         <p id="resultSummary">还没有结果</p>
       </div>
       <div class="ws-tools">
+        <button class="btn btn-primary btn-sm" id="scanBtn" type="button">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="9" cy="9" r="5.5"/><path d="m13.2 13.2 3.6 3.6"/></svg>
+          扫描匹配作品
+        </button>
         <div class="seed-note" id="seedNote" hidden></div>
         <label class="check" id="selectAllWrap" hidden>
           <input type="checkbox" id="selectAll">
@@ -525,12 +545,15 @@
 
     <div class="settings-tabs" role="tablist" aria-label="设置分类">
       <button type="button" class="is-active" data-settings-tab="account" role="tab" aria-selected="true">账号</button>
-      <button type="button" data-settings-tab="appearance" role="tab" aria-selected="false">外观</button>
       <button type="button" data-settings-tab="menus" role="tab" aria-selected="false">右键菜单</button>
     </div>
 
     <section class="key-dialog-section" id="settingsAccount" data-settings-panel="account">
       <h3>账号</h3>
+      <div class="settings-line">
+        <span class="field-label">状态</span>
+        <span class="hint" id="accountState">未连接</span>
+      </div>
       <div class="settings-line">
         <span class="hint" id="keySource">读取中</span>
       </div>
