@@ -88,9 +88,8 @@
     <div class="rail-head">
       <div class="rail-tabs" role="tablist" aria-label="左侧面板">
         <button class="rail-tab is-active" data-rail="grab" role="tab" aria-selected="true" type="button">抓取</button>
-        <button class="rail-tab" data-rail="extract" role="tab" aria-selected="false" type="button">提取</button>
         <button class="rail-tab" data-rail="scan" role="tab" aria-selected="false" type="button">数据扫描</button>
-        <button class="rail-tab" data-rail="options" role="tab" aria-selected="false" type="button">筛选</button>
+        <button class="rail-tab" data-rail="extract" role="tab" aria-selected="false" type="button">提取</button>
       </div>
       <button class="icon-btn rail-collapse" id="railCollapse" type="button" title="收起左栏（让结果区占满）" aria-label="收起左栏">
         <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m12 5-5 5 5 5"/></svg>
@@ -262,8 +261,7 @@
     </section>
     </div>
 
-    <div class="rail-panel" data-rail-panel="options" hidden>
-    <section class="block" aria-labelledby="optTitle">
+    <section class="block" id="filterBlock" aria-labelledby="optTitle">
       <div class="block-head">
         <h2 id="optTitle">筛选与下载</h2>
       </div>
@@ -355,7 +353,6 @@
         <p class="scan-state" id="scanState" role="status" aria-live="polite">先连接账号，再开始扫描。</p>
       </div>
     </section>
-    </div>
     </div>
   </aside>
 

@@ -745,6 +745,17 @@
     panels.forEach((panel) => {
       panel.hidden = panel.dataset.railPanel !== name;
     });
+    // 「筛选与下载」跟在抓取 / 数据扫描下面（同一块 DOM，切页时搬过去，不复制）
+    const filterBlock = document.getElementById('filterBlock');
+    const activePanel = document.querySelector(`[data-rail-panel="${name}"]`);
+    if (filterBlock && activePanel) {
+      if (name === 'grab' || name === 'scan') {
+        if (filterBlock.parentElement !== activePanel) activePanel.appendChild(filterBlock);
+        filterBlock.hidden = false;
+      } else {
+        filterBlock.hidden = true;
+      }
+    }
     if (persist) {
       try {
         localStorage.setItem('pixiv-rail-tab', name);
