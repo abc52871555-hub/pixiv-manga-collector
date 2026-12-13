@@ -60,6 +60,20 @@ class UiAssetsTest(unittest.TestCase):
         self.assertNotIn("Number(els.cardAlpha.value) || 100", self.js)
         self.assertNotIn("Number(els.btnAlpha.value) || 100", self.js)
 
+    def test_r18g_filter_controls(self):
+        # 主界面：排除 R-18G 勾选框，默认勾上
+        self.assertRegex(self.html, r'id="excludeR18G"[^>]*checked')
+        self.assertIn("excludeR18GEnabled", self.js)
+        self.assertIn("exclude_r18g", self.js)
+        self.assertIn("is_r18g", self.js)
+
+    def test_browse_r18_selector(self):
+        self.assertIn('id="browseR18"', self.html)
+        for mode in ("all", "no", "only"):
+            self.assertIn(f'data-r18="{mode}"', self.html)
+        self.assertIn("setBrowseR18", self.js)
+        self.assertIn("pixiv-browse-r18", self.js)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

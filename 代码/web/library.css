@@ -1244,3 +1244,49 @@ body.font-kuaile :not(svg):not(path):not(code):not(pre):not(kbd) {
   padding-right: 4px;
   cursor: pointer;
 }
+
+/* 逛逛里的 R-18 三选（全部 / 非 R18 / 仅 R18） */
+.browse-r18 {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.browse-r18 button {
+  font: inherit;
+  font-size: 12px;
+  padding: 3px 11px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--paper-bright);
+  color: var(--ink-soft);
+  cursor: pointer;
+}
+
+.browse-r18 button.is-active {
+  border-color: var(--accent);
+  background: rgba(180, 64, 42, .07);
+  color: var(--accent);
+}
+
+/* 猎奇向标记：只在没开排除时才可能看到 */
+.r18g-mark {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 0 5px;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+  font-size: 10px;
+  line-height: 15px;
+  color: var(--accent);
+  vertical-align: 1px;
+}
+
+.browse-r18-label {
+  align-self: center;
+  margin: 0 1px 0 8px;
+  font-size: 11px;
+  color: var(--ink-faint);
+  letter-spacing: .02em;
+}

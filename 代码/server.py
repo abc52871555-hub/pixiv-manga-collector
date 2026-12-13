@@ -1355,6 +1355,24 @@ def illust_author(illust):
     }
 
 
+# R-18G（猎奇 / グロ）作品：App 接口一般不单列 x_restrict=2，主要靠标签识别
+R18G_TAG_MARKERS = {
+    "r-18g", "r18g", "r-18g(guro)", "guro", "gore",
+    "グロ", "グロ注意", "猟奇", "リョウキ",
+}
+
+
+def is_r18g_work(illust):
+    """判断是否为 R-18G（猎奇向）。"""
+    if _int(get(illust, "x_restrict", "xRestrict", default=0)) >= 2:
+        return True
+    for name in illust_tags(illust):
+        normalized = str(name).strip().lower().replace(" ", "")
+        if normalized in R18G_TAG_MARKERS:
+            return True
+    return False
+
+
 def illust_thumb_url(illust):
     """取中等尺寸图用于列表缩略图，再包一层防盗链代理。"""
     images = get(illust, "image_urls", "imageUrls", default={}) or {}
@@ -1387,6 +1405,7 @@ def build_item(illust, match_tags, score, downloaded_ids):
         "already_downloaded": work_id in downloaded_ids,
         # Pixiv 自己的 AI 标记（illust_ai_type=2）或标签里带 AI 关键字
         "is_ai": is_ai_work(illust),
+        "is_r18g": is_r18g_work(illust),
     }
 
 
@@ -1443,8 +1462,10 @@ def build_pages(illust):
     return pages
 
 
-def passes_filters(illust, r18, work_type, min_bookmarks, r18_only=False):
-    """统一的预览过滤：R18（不含/包含/仅）/ 作品类型 / 最少收藏数。"""
+def passes_filters(illust, r18, work_type, min_bookmarks, r18_only=False, exclude_r18g=False):
+    """统一的预览过滤：R18（不含/包含/仅）/ R-18G / 作品类型 / 最少收藏数。"""
+    if exclude_r18g and is_r18g_work(illust):
+        return False
     x_restrict = _int(get(illust, "x_restrict", "xRestrict", default=0))
     if r18_only:
         if x_restrict <= 0:
@@ -1652,6 +1673,7 @@ def preview_by_tag(client, payload, budget, warnings):
     seed_ids = set(parse_ids(payload.get("ids")))
     r18 = _bool(payload.get("r18"), False)
     r18_only = _bool(payload.get("r18_only"), False)
+    exclude_r18g = _bool(payload.get("exclude_r18g"), True)
     work_type = str(payload.get("work_type") or "all").lower()
     sort_key = str(payload.get("sort") or "date").lower()
     sort = "popular_desc" if sort_key.startswith("popular") else "date_desc"
@@ -1757,7 +1779,7 @@ def preview_by_tag(client, payload, budget, warnings):
     requested_lower = {t.lower() for t in tags}
     items = []
     for illust in unique:
-        if not passes_filters(illust, r18, work_type, min_bookmarks, r18_only):
+        if not passes_filters(illust, r18, work_type, min_bookmarks, r18_only, exclude_r18g):
             continue
         bookmarks = _int(get(illust, "total_bookmarks", "totalBookmarks", default=0))
         # score 归一化到 0~1：收藏越多越靠前，但保留基础分避免全为 0
@@ -1821,6 +1843,7 @@ def preview_by_user(client, payload, budget, warnings):
         raise PixivError("按作者模式需要一个作者 ID（user_id）", 400)
     r18 = _bool(payload.get("r18"), False)
     r18_only = _bool(payload.get("r18_only"), False)
+    exclude_r18g = _bool(payload.get("exclude_r18g"), True)
     work_type = str(payload.get("work_type") or "all").lower()
     limit = _clamp_int(payload.get("limit"), 1, 100, 20)
     min_bookmarks = max(0, _int(payload.get("min_bookmarks"), 0))
@@ -1870,7 +1893,7 @@ def preview_by_user(client, payload, budget, warnings):
     downloaded_ids = scan_downloaded_ids()
     items = []
     for illust in unique:
-        if not passes_filters(illust, r18, work_type, min_bookmarks, r18_only):
+        if not passes_filters(illust, r18, work_type, min_bookmarks, r18_only, exclude_r18g):
             continue
         item = build_item(illust, [], 1.0, downloaded_ids)
         if skip_existing and item["already_downloaded"]:
@@ -2010,6 +2033,7 @@ def preview_by_browse(client, payload, budget, warnings):
         ranking_mode = "day"
     r18 = _bool(payload.get("r18"), False)
     r18_only = _bool(payload.get("r18_only"), False)
+    exclude_r18g = _bool(payload.get("exclude_r18g"), True)
     work_type = str(payload.get("work_type") or "all").lower()
     limit = _clamp_int(payload.get("limit"), 1, 100, 20)
     min_bookmarks = max(0, _int(payload.get("min_bookmarks"), 0))
@@ -2107,7 +2131,7 @@ def preview_by_browse(client, payload, budget, warnings):
     downloaded_ids = scan_downloaded_ids()
     items = []
     for illust in raw_illusts:
-        if not passes_filters(illust, r18, work_type, min_bookmarks, r18_only):
+        if not passes_filters(illust, r18, work_type, min_bookmarks, r18_only, exclude_r18g):
             continue
         item = build_item(illust, [], 1.0, downloaded_ids)
         if skip_existing and item["already_downloaded"]:
@@ -2537,6 +2561,7 @@ def preview_by_similar(client, payload, budget, warnings):
 
     r18 = _bool(payload.get("r18"), False)
     r18_only = _bool(payload.get("r18_only"), False)
+    exclude_r18g = _bool(payload.get("exclude_r18g"), True)
     work_type = str(payload.get("work_type") or "all").lower()
     limit = _clamp_int(payload.get("limit"), 1, 100, 20)
     min_bookmarks = max(0, _int(payload.get("min_bookmarks"), 0))
@@ -2657,7 +2682,7 @@ def preview_by_similar(client, payload, budget, warnings):
     items = []
     for work_id, entry in candidates.items():
         illust = entry["illust"]
-        if not passes_filters(illust, r18, work_type, min_bookmarks, r18_only):
+        if not passes_filters(illust, r18, work_type, min_bookmarks, r18_only, exclude_r18g):
             continue
         candidate_tags = illust_tags(illust)
         matched = [t for t in candidate_tags if t in tag_weights]
@@ -2757,7 +2782,8 @@ class RelatedCrawl:
             # 不满足筛选条件的作品也继续展开，避免一票否决整条链。
             self.frontier.append((candidate_id, layer + 1))
             if passes_filters(illust, self.config["r18"], self.config["work_type"],
-                              self.config["min_bookmarks"]):
+                              self.config["min_bookmarks"],
+                              exclude_r18g=self.config.get("exclude_r18g", True)):
                 self.pending.append((illust, layer + 1, candidate_id))
 
     def _take_pending(self, count, items, downloaded_ids):
@@ -2828,6 +2854,7 @@ def normalize_related_config(payload):
         "ids": seed_ids,
         "exclude_ids": parse_ids(payload.get("exclude_ids"))[:500],
         "r18": _bool(payload.get("r18"), False),
+        "exclude_r18g": _bool(payload.get("exclude_r18g"), True),
         "work_type": work_type,
         "min_bookmarks": max(0, _int(payload.get("min_bookmarks"), 0)),
         "batch_size": _clamp_int(payload.get("batch_size"), 1, 50, 20),
@@ -4130,6 +4157,7 @@ class ScanJob:
             bool(self.config.get("r18")),
             str(self.config.get("work_type") or "all"),
             int(self.config.get("min_bookmarks") or 0),
+            exclude_r18g=bool(self.config.get("exclude_r18g", True)),
         ):
             return
         self._pool_ids.add(work_id)
@@ -4715,6 +4743,7 @@ def normalize_scan_config(payload):
         "tags": tags[:10],
         "ids": ids,
         "r18": _bool(payload.get("r18"), False),
+        "exclude_r18g": _bool(payload.get("exclude_r18g"), True),
         "work_type": work_type,
         "min_bookmarks": max(0, _int(payload.get("min_bookmarks"), 0)),
         "seed_tag_limit": _clamp_int(payload.get("seed_tag_limit"), 1, 12, 6),

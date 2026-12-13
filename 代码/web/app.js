@@ -143,6 +143,8 @@
     browseFilters: $('#browseFilters'),
     browseOnlyNew: $('#browseOnlyNew'),
     browseOnlyAi: $('#browseOnlyAi'),
+    browseR18: $('#browseR18'),
+    excludeR18G: $('#excludeR18G'),
     browseScanBtn: $('#browseScanBtn'),
     browseClearScan: $('#browseClearScan'),
     browseScanStatus: $('#browseScanStatus'),
@@ -423,10 +425,18 @@
     if (el) el.checked = true;
   }
 
-  /** 三态转成后端参数：不含 / 包含 / 仅 R-18 */
+  function excludeR18GEnabled() {
+    return els.excludeR18G ? els.excludeR18G.checked : true;
+  }
+
+  /** 三态转成后端参数：不含 / 包含 / 仅 R-18，并带上 R-18G 排除 */
   function r18Payload() {
     const mode = r18Mode();
-    return { r18: mode !== 'no', r18_only: mode === 'only' };
+    return {
+      r18: mode !== 'no',
+      r18_only: mode === 'only',
+      exclude_r18g: excludeR18GEnabled(),
+    };
   }
 
   function loadSettings() {
@@ -436,6 +446,7 @@
     } catch { saved = {}; }
     // 兼容老版本：以前只存了布尔 r18
     setR18Mode(saved.r18Mode || (saved.r18 === true ? 'yes' : 'no'));
+    if (els.excludeR18G) els.excludeR18G.checked = saved.excludeR18G !== false;
     if (WORK_TYPES.has(saved.workType)) {
       const radio = document.querySelector(`input[name="workType"][value="${saved.workType}"]`);
       if (radio) radio.checked = true;
@@ -471,6 +482,7 @@
       localStorage.setItem('pixiv-collector-settings', JSON.stringify({
         r18Mode: r18Mode(),
         r18: r18Mode() !== 'no',
+        excludeR18G: excludeR18GEnabled(),
         workType: document.querySelector('input[name="workType"]:checked')?.value || 'manga',
         sort: els.sortSelect.value,
         limit: els.limitSelect.value,
@@ -3472,6 +3484,7 @@
       tags: [...state.tags],
       ids: [...state.ids],
       r18Mode: r18Mode(),
+      excludeR18G: excludeR18GEnabled(),
       workType: getWorkType(),
       sort: els.sortSelect.value,
       limit: Number(els.limitSelect.value),
@@ -3540,6 +3553,7 @@
     els.idInput.value = (entry.ids || []).join('\n');
     renderIdChips();
     setR18Mode(entry.r18Mode || (entry.r18 ? 'yes' : 'no'));
+    if (els.excludeR18G) els.excludeR18G.checked = entry.excludeR18G !== false;
     const radio = document.querySelector(`input[name="workType"][value="${entry.workType}"]`);
     if (radio) radio.checked = true;
     if (SORTS.has(entry.sort)) els.sortSelect.value = entry.sort;
@@ -3991,6 +4005,7 @@
         users: [],
         loaded: false,
         filter: 'all',
+        r18Mode: 'all',
         onlyNew: false,
         onlyAi: false,
         verdicts: {},
@@ -4097,6 +4112,29 @@
     });
   }
 
+  function setBrowseR18(mode, options = {}) {
+    const browse = browseState();
+    const safe = ['all', 'no', 'only'].includes(mode) ? mode : 'all';
+    browse.r18Mode = safe;
+    if (els.browseR18) {
+      els.browseR18.querySelectorAll('button').forEach((btn) => {
+        const on = btn.dataset.r18 === safe;
+        btn.classList.toggle('is-active', on);
+        btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+    }
+    if (options.persist !== false) {
+      try {
+        localStorage.setItem('pixiv-browse-r18', safe);
+      } catch { /* 隐私模式忽略 */ }
+    }
+    if (options.reload !== false && browse.loaded) {
+      browse.cursor = '';
+      browse.exhausted = false;
+      loadBrowse(true);
+    }
+  }
+
   async function loadBrowse(reset) {
     const browse = browseState();
     if (browse.busy) return;
@@ -4117,6 +4155,9 @@
           ranking_mode: browse.rankingMode,
           limit: BROWSE_LIMIT,
           pages: 2,
+          r18: browse.r18Mode !== 'no',
+          r18_only: browse.r18Mode === 'only',
+          exclude_r18g: excludeR18GEnabled(),
           cursor: reset ? '' : browse.cursor,
         },
       });
@@ -4318,6 +4359,13 @@
       mark.textContent = '已关注';
       mark.title = '你在 Pixiv 关注了这位画师';
       meta.appendChild(mark);
+    }
+    if (item.is_r18g) {
+      const guro = document.createElement('span');
+      guro.className = 'r18g-mark';
+      guro.textContent = 'R-18G';
+      guro.title = '猎奇向（R-18G），可在筛选里排除';
+      meta.appendChild(guro);
     }
     meta.appendChild(document.createTextNode(
       ` · ${Number(item.page_count) || 1} 页 · ♥ ${Number(item.bookmarks) || 0}`,
@@ -4684,6 +4732,7 @@
       els.bdMeta.textContent = [
         `${item.author && item.author.name ? item.author.name : '未知作者'}`,
         ...(item.author && item.author.followed ? ['已关注'] : []),
+        ...(item.is_r18g ? ['R-18G'] : []),
         `${Number(item.page_count) || 1} 页`,
         `♥ ${Number(item.bookmarks) || 0}`,
         item.already_downloaded ? '已下载' : '未下载',
@@ -5062,6 +5111,16 @@
       });
     }
     els.browseScanBtn.addEventListener('click', scanBrowseItems);
+    if (els.browseR18) {
+      els.browseR18.querySelectorAll('button').forEach((btn) => {
+        btn.addEventListener('click', () => setBrowseR18(btn.dataset.r18));
+      });
+      let savedR18 = 'all';
+      try {
+        savedR18 = localStorage.getItem('pixiv-browse-r18') || 'all';
+      } catch { savedR18 = 'all'; }
+      setBrowseR18(savedR18, { persist: false, reload: false });
+    }
     if (els.browseJobStop) els.browseJobStop.addEventListener('click', stopBrowseJob);
     if (els.browseClearScan) {
       els.browseClearScan.addEventListener('click', () => {
@@ -6681,6 +6740,7 @@
     [els.sortSelect, els.limitSelect, els.pagesSelect, els.skipExisting, els.includeRelated, els.seedTagLimit]
       .forEach((el) => el.addEventListener('change', saveSettings));
     $$('input[name="r18Mode"]').forEach((el) => el.addEventListener('change', saveSettings));
+    if (els.excludeR18G) els.excludeR18G.addEventListener('change', saveSettings);
     els.bookmarkInput.addEventListener('change', saveSettings);
     $$('input[name="workType"]').forEach((el) => el.addEventListener('change', saveSettings));
     els.idInput.addEventListener('input', renderIdChips);

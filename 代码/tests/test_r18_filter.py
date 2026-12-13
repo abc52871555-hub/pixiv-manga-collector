@@ -14,7 +14,7 @@ import library_index  # noqa: E402
 import server  # noqa: E402
 
 
-def make_illust(work_id, x_restrict=0, bookmarks=100):
+def make_illust(work_id, x_restrict=0, bookmarks=100, tags=None):
     return {
         "id": work_id,
         "title": f"作品 {work_id}",
@@ -22,7 +22,7 @@ def make_illust(work_id, x_restrict=0, bookmarks=100):
         "page_count": 1,
         "x_restrict": x_restrict,
         "total_bookmarks": bookmarks,
-        "tags": ["タグ"],
+        "tags": [{"name": t} for t in (tags or ["タグ"])],
         "user": {"id": 7, "name": "作者", "account": "author"},
         "image_urls": {"large": "https://example.invalid/a.jpg"},
     }
@@ -48,6 +48,9 @@ class MixedClient:
             make_illust(102, 1),
             make_illust(103, 0),
             make_illust(104, 2),
+            # R-18 + 猎奇标签（真实接口里 R-18G 就是 x_restrict=1 + 标签）
+            make_illust(105, 1, tags=["R-18", "R-18G"]),
+            make_illust(106, 1, tags=["R-18", "グロ"]),
         ]}
 
 
@@ -98,6 +101,37 @@ class R18FilterTest(unittest.TestCase):
         self.assertTrue(server.passes_filters(r18, True, "all", 0, r18_only=True))
         self.assertFalse(server.passes_filters(plain, True, "all", 0, r18_only=True))
         self.assertTrue(server.passes_filters(plain, False, "all", 0))
+
+    # -- R-18G（猎奇） ----------------------------------------------------
+
+    def test_r18g_detection(self):
+        self.assertTrue(server.is_r18g_work(make_illust(301, 1, tags=["R-18", "R-18G"])))
+        self.assertTrue(server.is_r18g_work(make_illust(302, 1, tags=["グロ"])))
+        self.assertTrue(server.is_r18g_work(make_illust(303, 2)))
+        self.assertFalse(server.is_r18g_work(make_illust(304, 1, tags=["R-18"])))
+        self.assertFalse(server.is_r18g_work(make_illust(305, 0, tags=["風景"])))
+
+    def test_r18g_excluded_by_default(self):
+        data = self._preview(r18=True)
+        ids = {item["id"] for item in data["items"]}
+        self.assertIn(102, ids)
+        self.assertNotIn(105, ids, "默认应排除 R-18G")
+        self.assertNotIn(106, ids, "默认应排除 グロ")
+        self.assertNotIn(104, ids, "x_restrict=2 也算 R-18G")
+
+    def test_r18g_can_be_included(self):
+        data = self._preview(r18=True, exclude_r18g=False)
+        ids = {item["id"] for item in data["items"]}
+        self.assertIn(105, ids)
+        self.assertIn(106, ids)
+        items = {item["id"]: item for item in data["items"]}
+        self.assertTrue(items[105]["is_r18g"])
+
+    def test_r18g_with_only_r18(self):
+        data = self._preview(r18=True, r18_only=True)
+        for item in data["items"]:
+            self.assertGreater(item["x_restrict"], 0)
+            self.assertFalse(item["is_r18g"], "仅 R-18 也不该带 R-18G")
 
 
 if __name__ == "__main__":

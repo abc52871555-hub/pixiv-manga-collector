@@ -325,6 +325,11 @@
           <label><input type="radio" name="r18Mode" value="only"><span>仅 R-18</span></label>
         </div>
         <p class="field-note">仅在账号已开启 R-18 显示时有效。</p>
+        <label class="check" title="按 R-18G / グロ / guro 标签与 x_restrict=2 判断">
+          <input type="checkbox" id="excludeR18G" checked>
+          <span class="check-box" aria-hidden="true"></span>
+          <span>排除 R-18G（猎奇向）</span>
+        </label>
       </div>
 
       <div class="field">
@@ -862,6 +867,12 @@
       <button type="button" data-filter="ai">有残留 <b>0</b></button>
       <button type="button" data-filter="clean">无残留 <b>0</b></button>
       <button type="button" data-filter="unscanned">未扫描 <b>0</b></button>
+    </div>
+    <span class="browse-r18-label">R-18</span>
+    <div class="browse-r18" id="browseR18" role="group" aria-label="R-18 筛选">
+      <button type="button" data-r18="all" class="is-active" title="R-18 和普通作品都显示">全部</button>
+      <button type="button" data-r18="no" title="只看全年龄作品">非 R18</button>
+      <button type="button" data-r18="only" title="只看 R-18 作品">仅 R18</button>
     </div>
     <label class="check browse-only-new">
       <input type="checkbox" id="browseOnlyNew">
