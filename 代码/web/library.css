@@ -1051,8 +1051,9 @@ body.browse-open {
   background-image: var(--ui-bg-image, none);
   background-size: cover;
   background-position: center;
-  filter: blur(var(--ui-bg-blur, 0px));
-  transform: scale(1.04);
+  /* 玻璃模糊也参与背景：面板之间、顶栏后面不会露出一块清晰的背景 */
+  filter: blur(max(var(--ui-bg-blur, 0px), var(--ui-glass-blur, 0px)));
+  transform: scale(1.08);
   pointer-events: none;
 }
 
@@ -1128,7 +1129,7 @@ body.ui-cards :is(
   .block, .card, .dock, .card-menu, .library-card,
   .browse-card, .browse-detail, .browse-menu,
   .scan-panel, .browse-job, .toast, .empty,
-  .key-dialog, .lib-tag-menu
+  .key-dialog, .lib-tag-menu, .topbar
 ) {
   background-color: color-mix(in srgb, var(--panel) calc(var(--ui-card-alpha, 1) * 100%), transparent);
 }
@@ -1149,7 +1150,7 @@ body.ui-cards :is(
   .browse-card, .browse-detail, .browse-menu,
   .scan-panel, .browse-job, .toast, .empty,
   .key-dialog, .lib-tag-menu, .bg-pop, .account-pop,
-  .library-toolbar, .rail-head, .segment
+  .library-toolbar, .rail-head, .segment, .topbar
 ) {
   -webkit-backdrop-filter: blur(var(--ui-glass-blur, 0px)) saturate(115%);
   backdrop-filter: blur(var(--ui-glass-blur, 0px)) saturate(115%);

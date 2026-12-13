@@ -139,6 +139,11 @@ class UiAssetsTest(unittest.TestCase):
         self.assertNotIn('id="downloadBtn"', self.html)
         self.assertEqual(self.html.count('id="onlyAiToggle"'), 1)
 
+    def test_blur_covers_background_and_header(self):
+        self.assertIn('blur(max(var(--ui-bg-blur', self.css)
+        self.assertIn('.rail-head, .segment, .topbar', self.css)
+        self.assertIn('var(--ui-glass-blur', self.style_css)
+
     def test_page_mode(self):
         self.assertIn('id="pageModeSelect"', self.html)
         self.assertIn('id="pageSizeSelect"', self.html)
