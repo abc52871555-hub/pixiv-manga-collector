@@ -143,6 +143,7 @@ class UiAssetsTest(unittest.TestCase):
         self.assertIn('blur(max(var(--ui-bg-blur', self.css)
         self.assertIn('.rail-head, .segment, .topbar', self.css)
         self.assertIn('var(--ui-glass-blur', self.style_css)
+        self.assertIn('z-index: 45', self.style_css)
 
     def test_browse_page_mode(self):
         self.assertIn('id="browseModeSelect"', self.html)

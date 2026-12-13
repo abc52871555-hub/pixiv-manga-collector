@@ -2446,3 +2446,10 @@ input[type="range"] {
 }
 
 .browse-mode select { width: auto; min-width: 84px; }
+
+/* 顶栏有磨砂面（backdrop-filter）后会形成层叠上下文：
+   放在结果区上面，外观下拉 / 字体菜单才不会被工具条盖住 */
+.topbar {
+  position: relative;
+  z-index: 45;
+}
