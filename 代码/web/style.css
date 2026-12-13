@@ -2393,15 +2393,17 @@ input[type="range"] {
 /* 底部下载面板整体收起：进度/停止都在结果区顶部 */
 .dock { display: none !important; }
 
-/* 左栏固定：下滑结果时操作栏不跟着走，栏内自己滚 */
+/* 左栏固定：下滑结果时操作栏不跟着走，栏内自己滚。
+   不要加 overscroll-behavior: contain —— 滚轮在栏底会停住，不再带动页面，
+   左栏底部那一截（窗口边缘以下）就再也露不出来。1.1.0 没有这一条。 */
 .rail {
   position: sticky;
-  top: 0;
-  max-height: 100vh;
+  top: 16px;
+  max-height: calc(100dvh - 32px);
   overflow-y: auto;
-  overscroll-behavior: contain;
   padding-right: 4px;
   scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
 }
 
 .page-mode { gap: 6px; }
