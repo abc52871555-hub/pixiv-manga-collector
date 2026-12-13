@@ -333,6 +333,11 @@
           <span class="check-box" aria-hidden="true"></span>
           <span>跳过已下载作品</span>
         </label>
+        <label class="check" title="只看 Pixiv 标记为 AI 或带 AI 标签的作品">
+          <input type="checkbox" id="onlyAiToggle">
+          <span class="check-box" aria-hidden="true"></span>
+          <span>只看 AI 标记作品</span>
+        </label>
       </div>
 
       <div class="actions">
@@ -359,6 +364,11 @@
         <p id="resultSummary">还没有结果</p>
       </div>
       <div class="ws-tools">
+        <div class="top-progress" id="topProgress" hidden>
+          <span class="top-progress-speed"><b id="topSpeed">0.00</b> MB/s</span>
+          <span class="top-progress-meta" id="topMeta">0/0</span>
+          <span class="top-progress-track"><i id="topProgressFill"></i></span>
+        </div>
         <button class="btn btn-primary btn-sm" id="downloadTopBtn" type="button" disabled>下载所选</button>
         <button class="btn btn-primary btn-sm" id="scanBtn" type="button">
           <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="9" cy="9" r="5.5"/><path d="m13.2 13.2 3.6 3.6"/></svg>
@@ -409,6 +419,7 @@
       </details>
     </section>
 
+    <p class="filter-empty" id="filterEmpty" hidden>当前筛选下没有作品，试试关掉「只看 AI」或换个筛选。</p>
     <div class="empty" id="emptyState">
       <p class="empty-kicker">采集流程</p>
       <ol class="empty-steps">

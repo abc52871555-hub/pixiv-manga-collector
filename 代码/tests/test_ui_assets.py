@@ -129,6 +129,12 @@ class UiAssetsTest(unittest.TestCase):
         self.assertNotIn('id="idActionSwitch"', self.html)
         self.assertNotIn('id="idActionExact"', self.html)
 
+    def test_top_progress_and_ai_filter(self):
+        self.assertIn('id="topProgress"', self.html)
+        self.assertIn('id="onlyAiToggle"', self.html)
+        self.assertIn('id="filterEmpty"', self.html)
+        self.assertIn('visibleMainItems', self.js)
+
     def test_main_menu_has_browse_actions(self):
         for key in ('bookmarkPublic', 'bookmarkPrivate', 'follow', 'block', 'copyTags'):
             self.assertIn(key, self.js)

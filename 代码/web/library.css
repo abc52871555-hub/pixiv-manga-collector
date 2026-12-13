@@ -1609,3 +1609,53 @@ body.font-kuaile :not(svg):not(path):not(code):not(pre):not(kbd) {
 }
 
 .merged-hint { margin: 0 0 10px; }
+
+/* 结果区顶部的下载进度（在「下载所选」左边） */
+.top-progress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.top-progress[hidden] { display: none; }
+
+.top-progress-speed {
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.top-progress-speed b { font-weight: 600; }
+
+.top-progress-meta {
+  color: var(--ink-faint);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.top-progress-track {
+  display: inline-block;
+  width: 86px;
+  height: 5px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--paper-deep);
+}
+
+.top-progress-track i {
+  display: block;
+  width: 0;
+  height: 100%;
+  background: var(--accent);
+  transition: width 200ms ease;
+}
+
+.filter-empty {
+  margin: 10px 0 14px;
+  padding: 10px 12px;
+  border: 1px dashed var(--line);
+  border-radius: var(--radius-sm);
+  color: var(--ink-faint);
+  font-size: 12.5px;
+}

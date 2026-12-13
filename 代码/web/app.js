@@ -310,6 +310,7 @@
     cardMenu: $('#cardMenu'),
     retryFailedBtn: $('#retryFailedBtn'),
     emptyState: $('#emptyState'),
+    filterEmpty: $('#filterEmpty'),
     grid: $('#grid'),
     dock: $('#dock'),
     speedValue: $('#speedValue'),
@@ -323,6 +324,11 @@
     byteCounter: $('#byteCounter'),
     downloadBtn: $('#downloadBtn'),
     downloadTopBtn: $('#downloadTopBtn'),
+    topProgress: $('#topProgress'),
+    topSpeed: $('#topSpeed'),
+    topMeta: $('#topMeta'),
+    topProgressFill: $('#topProgressFill'),
+    onlyAiToggle: $('#onlyAiToggle'),
     cancelBtn: $('#cancelBtn'),
     openOutputBtn: $('#openOutputBtn'),
     openOutputTop: $('#openOutputTop'),
@@ -392,6 +398,8 @@
     mainScanning: false,
     appearancePresets: [],
     presetLimit: 3,
+    onlyAi: false,
+    topProgressTimer: null,
     ui: { blur: 0, glassBlur: 0, maskBlur: 0, cardAlpha: 1, btnAlpha: 1, font: 'default', hasBg: false, bgUrl: '' },
     resultSummaryText: '还没有结果',
     extractSession: null,
@@ -480,6 +488,8 @@
     // 兼容老版本：以前只存了布尔 r18
     setR18Mode(saved.r18Mode || (saved.r18 === true ? 'yes' : 'no'));
     if (els.excludeR18G) els.excludeR18G.checked = saved.excludeR18G !== false;
+    state.onlyAi = saved.onlyAi === true;
+    if (els.onlyAiToggle) els.onlyAiToggle.checked = state.onlyAi;
     if (WORK_TYPES.has(saved.workType)) {
       const radio = document.querySelector(`input[name="workType"][value="${saved.workType}"]`);
       if (radio) radio.checked = true;
@@ -525,6 +535,7 @@
         includeRelated: els.includeRelated.checked,
         seedTagLimit: els.seedTagLimit.value,
         skipExisting: els.skipExisting.checked,
+        onlyAi: Boolean(els.onlyAiToggle && els.onlyAiToggle.checked),
         tags: state.tags,
         mode: state.mode,
         relatedBatch: els.relatedBatch.value,
@@ -6204,14 +6215,40 @@
     scan();
   }
 
+  function visibleMainItems() {
+    const onlyAi = Boolean(state.onlyAi);
+    return state.items.filter((item) => {
+      if (isAuthorBlocked(item.author && item.author.id)) return false;
+      if (onlyAi && !item.is_ai) return false;
+      return true;
+    });
+  }
+
+  function setOnlyAi(enabled) {
+    state.onlyAi = Boolean(enabled);
+    if (els.onlyAiToggle) els.onlyAiToggle.checked = state.onlyAi;
+    if (state.onlyAi) {
+      state.items.forEach((item) => {
+        if (!item.is_ai) state.picked.set(item.id, false);
+      });
+    }
+    renderGrid();
+    syncSelectAll();
+    updateDownloadButton();
+    updateNextButton();
+    saveSettings();
+  }
+
   function renderGrid() {
     els.grid.textContent = '';
     const frag = document.createDocumentFragment();
-    state.items.forEach((item) => {
-      if (isAuthorBlocked(item.author && item.author.id)) return;
+    visibleMainItems().forEach((item) => {
       frag.appendChild(buildCard(item));
     });
     els.grid.appendChild(frag);
+    if (els.filterEmpty) {
+      els.filterEmpty.hidden = !(state.items.length > 0 && els.grid.children.length === 0);
+    }
     updateDownloadButton();
   }
 
@@ -6340,8 +6377,9 @@
   /* ── 选择 ───────────────────────────────────────── */
 
   function syncSelectAll() {
-    const total = state.items.length;
-    const picked = state.items.reduce((n, item) => n + (state.picked.get(item.id) ? 1 : 0), 0);
+    const visible = visibleMainItems();
+    const total = visible.length;
+    const picked = visible.reduce((n, item) => n + (state.picked.get(item.id) ? 1 : 0), 0);
     els.selectAll.checked = total > 0 && picked === total;
     els.selectAll.indeterminate = picked > 0 && picked < total;
     els.selectAllLabel.textContent = total ? `已选 ${picked} / ${total}` : '全选';
@@ -6356,7 +6394,7 @@
   function bindSelectAll() {
     els.selectAll.addEventListener('change', () => {
       const on = els.selectAll.checked;
-      state.items.forEach((item) => state.picked.set(item.id, on));
+      visibleMainItems().forEach((item) => state.picked.set(item.id, on));
       syncSelectAll();
       updateDownloadButton();
     });
@@ -6365,7 +6403,7 @@
   function updateDownloadButton() {
     const running = Boolean(state.jobId);
     const scanRunning = isScanRunning();
-    const count = state.items.reduce((n, item) => n + (state.picked.get(item.id) ? 1 : 0), 0);
+    const count = visibleMainItems().reduce((n, item) => n + (state.picked.get(item.id) ? 1 : 0), 0);
     els.downloadBtn.disabled = running || scanRunning || !state.connected || count === 0;
     if (!state.scanning) els.scanBtn.disabled = running || scanRunning;
     els.downloadBtn.innerHTML = count > 0 && !running
@@ -6390,7 +6428,7 @@
       showToast('AI 扫描进行中，请先关闭扫描', 'error');
       return;
     }
-    const pickedItems = state.items.filter((item) => state.picked.get(item.id));
+    const pickedItems = visibleMainItems().filter((item) => state.picked.get(item.id));
     if (!pickedItems.length) {
       showToast('还没有勾选作品', 'error');
       return;
@@ -6442,7 +6480,20 @@
     }
   }
 
+  function showTopProgress(active) {
+    if (!els.topProgress) return;
+    if (state.topProgressTimer) {
+      clearTimeout(state.topProgressTimer);
+      state.topProgressTimer = null;
+    }
+    els.topProgress.hidden = !active;
+  }
+
   function resetProgress(totalWorks) {
+    showTopProgress(true);
+    if (els.topSpeed) els.topSpeed.textContent = '0.00';
+    if (els.topMeta) els.topMeta.textContent = `0/${totalWorks}`;
+    if (els.topProgressFill) els.topProgressFill.style.width = '0%';
     els.speedValue.textContent = '0.00';
     els.speedPages.textContent = '0.0 页/秒';
     els.speedWorks.textContent = `0 / ${totalWorks} 作品`;
@@ -6474,6 +6525,7 @@
         if (state.pollFailures >= 4) {
           state.jobId = null;
           els.dock.dataset.state = 'idle';
+          showTopProgress(false);
           setScanState(`任务状态读取失败：${err.message}`, 'error');
           showToast(err.message, 'error');
           updateDownloadButton();
@@ -6514,6 +6566,16 @@
     if (totalPages > 0) ratio = donePages / totalPages;
     else if (totalWorks > 0) ratio = doneWorks / totalWorks;
     els.barFill.style.width = `${Math.min(100, Math.max(0, ratio * 100)).toFixed(1)}%`;
+    if (els.topProgress) {
+      els.topProgress.hidden = false;
+      if (els.topSpeed) els.topSpeed.textContent = (speedBps / (1024 * 1024)).toFixed(2);
+      if (els.topMeta) {
+        els.topMeta.textContent = `${doneWorks}/${totalWorks} · ${humanBytes(job.total_bytes)}`;
+      }
+      if (els.topProgressFill) {
+        els.topProgressFill.style.width = `${Math.min(100, Math.max(0, ratio * 100)).toFixed(1)}%`;
+      }
+    }
 
     const series = Array.isArray(job.speed_series) ? job.speed_series : [];
     state.sparkPoints = series.map((p) => ({ bps: Number(p.bps) || 0, t: Number(p.t) || 0 }));
@@ -6618,6 +6680,16 @@
     } else {
       setScanState(summary, failed ? 'error' : 'ok');
       showToast(summary);
+    }
+    if (els.topProgress) {
+      if (els.topSpeed) els.topSpeed.textContent = '0.00';
+      if (els.topMeta) {
+        els.topMeta.textContent = job.state === 'done'
+          ? `完成 ${done} 个`
+          : (job.state === 'cancelled' ? `已停止 ${done} 个` : '出错');
+      }
+      if (els.topProgressFill) els.topProgressFill.style.width = '100%';
+      state.topProgressTimer = setTimeout(() => showTopProgress(false), 6000);
     }
     if (job.state === 'done') {
       els.speedValue.textContent = '0.00';
@@ -7616,6 +7688,9 @@
       .forEach((el) => el.addEventListener('change', saveSettings));
     $$('input[name="r18Mode"]').forEach((el) => el.addEventListener('change', saveSettings));
     if (els.excludeR18G) els.excludeR18G.addEventListener('change', saveSettings);
+    if (els.onlyAiToggle) {
+      els.onlyAiToggle.addEventListener('change', () => setOnlyAi(els.onlyAiToggle.checked));
+    }
     els.bookmarkInput.addEventListener('change', saveSettings);
     $$('input[name="workType"]').forEach((el) => el.addEventListener('change', saveSettings));
     els.idInput.addEventListener('input', () => {
