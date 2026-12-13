@@ -11,7 +11,7 @@ echo   目录: %~dp0
 echo ============================================================
 echo.
 
-echo [1/6] 检查程序文件
+echo [1/7] 检查程序文件
 if not exist "代码\server.py" goto missing_code
 echo   代码  OK   %~dp0代码
 if not exist "输入" mkdir "输入"
@@ -21,7 +21,7 @@ echo   输入  OK   %~dp0输入
 echo   输出  OK   %~dp0输出
 echo.
 
-echo [2/6] 检查 Python
+echo [2/7] 检查 Python
 where python >nul 2>nul
 if errorlevel 1 goto missing_python
 set "PYVER=未知"
@@ -29,7 +29,7 @@ for /f "delims=" %%v in ('python -c "import sys;print(sys.version.split()[0])" 2
 echo   Python %PYVER%  OK
 echo.
 
-echo [3/6] 检查依赖
+echo [3/7] 检查依赖
 python -c "import requests" >nul 2>nul
 if errorlevel 1 goto install_requests
 echo   requests     OK
@@ -64,7 +64,7 @@ echo   pywebview    OK
 :deps_done
 echo.
 
-echo [4/6] 检查账号与设置
+echo [4/7] 检查账号与设置
 if not exist "代码\pixiv_通行密钥.json" goto no_key
 echo   密钥        已找到  代码\pixiv_通行密钥.json（启动后会自动连接）
 goto settings_check
@@ -73,23 +73,27 @@ echo   密钥        未找到，启动后在页面里点「提取通行密钥」
 :settings_check
 if not exist "代码\settings.json" goto no_settings
 echo   设置        settings.json 已保存
-goto port_check
+goto stop_old
 :no_settings
 echo   设置        还没保存过，使用默认值
-:port_check
+:stop_old
 echo.
 
-echo [5/6] 检查端口 8765
+echo [5/7] 检查端口 8765
 netstat -ano | findstr ":8765" >nul 2>nul
 if errorlevel 1 goto port_free
-echo   8765 已被占用：若占用者是本程序，会自动复用并直接打开页面
+echo   8765 当前被占用
 goto port_done
 :port_free
 echo   8765 可用
 :port_done
 echo.
 
-echo [6/6] 启动服务
+echo [6/7] 关闭上一次的实例
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$c = Get-NetTCPConnection -LocalPort 8765 -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1; if (-not $c) { Write-Output '  没有正在运行的旧实例' } else { $p = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $c.OwningProcess) -ErrorAction SilentlyContinue; if ($p -and $p.CommandLine -match 'server\.py') { Stop-Process -Id $c.OwningProcess -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 900; Write-Output ('  已关闭旧实例 PID ' + $c.OwningProcess) } else { Write-Output '  8765 被其他程序占用，未自动关闭' } }"
+echo.
+
+echo [7/7] 启动服务
 echo   日志会实时显示在下面，同时写入 输出\logs\app.log
 echo   出错时：把这段窗口内容或 app.log 发给作者
 echo ------------------------------------------------------------

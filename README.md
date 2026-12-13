@@ -196,6 +196,9 @@ python -m pip install pillow pywebview
 目录结构、Python 版本、依赖（requests / Pillow / pywebview）状态、密钥与设置、
 端口占用，然后是服务日志；出错时窗口保留，并提示去看 `输出/logs/app.log`。
 
+**每次启动会先自动关闭 8765 上的旧实例**（只杀命令行含 `server.py` 的进程），
+再启动新的，不用手动去任务管理器结束进程。
+
 默认地址 <http://127.0.0.1:8765>，也可以手动启动：
 
 ```bash
