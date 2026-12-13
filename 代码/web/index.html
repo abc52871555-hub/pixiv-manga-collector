@@ -523,7 +523,13 @@
       <button class="icon-btn" id="appSettingsClose" type="button" aria-label="关闭设置">×</button>
     </div>
 
-    <section class="key-dialog-section" id="settingsAccount">
+    <div class="settings-tabs" role="tablist" aria-label="设置分类">
+      <button type="button" class="is-active" data-settings-tab="account" role="tab" aria-selected="true">账号</button>
+      <button type="button" data-settings-tab="appearance" role="tab" aria-selected="false">外观</button>
+      <button type="button" data-settings-tab="menus" role="tab" aria-selected="false">右键菜单</button>
+    </div>
+
+    <section class="key-dialog-section" id="settingsAccount" data-settings-panel="account">
       <h3>账号</h3>
       <div class="settings-line">
         <span class="hint" id="keySource">读取中</span>
@@ -555,7 +561,7 @@
       </div>
     </section>
 
-    <section class="key-dialog-section" id="settingsAppearance">
+    <section class="key-dialog-section" id="settingsAppearance" data-settings-panel="appearance" hidden>
       <h3>外观</h3>
       <div class="settings-line">
         <span class="field-label">界面字体</span>
@@ -607,7 +613,7 @@
       </div>
     </section>
 
-    <section class="key-dialog-section" id="settingsMenus">
+    <section class="key-dialog-section" id="settingsMenus" data-settings-panel="menus" hidden>
       <h3>右键菜单</h3>
       <p class="field-note">分开设置：逛逛窗口的右键菜单、抓取结果的右键菜单。勾上的才会显示。</p>
       <div class="two-col">

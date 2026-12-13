@@ -778,14 +778,44 @@
     updateDownloadButton();
   }
 
+  const SETTINGS_TAB_BY_SECTION = {
+    settingsAccount: 'account',
+    settingsAppearance: 'appearance',
+    settingsMenus: 'menus',
+  };
+
+  function showSettingsTab(name, persist = true) {
+    const tabs = document.querySelectorAll('#appSettings [data-settings-tab]');
+    const panels = document.querySelectorAll('#appSettings [data-settings-panel]');
+    if (!tabs.length) return;
+    const safe = ['account', 'appearance', 'menus'].includes(name) ? name : 'account';
+    tabs.forEach((tab) => {
+      const on = tab.dataset.settingsTab === safe;
+      tab.classList.toggle('is-active', on);
+      tab.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    panels.forEach((panel) => {
+      panel.hidden = panel.dataset.settingsPanel !== safe;
+    });
+    if (persist) {
+      try {
+        localStorage.setItem('pixiv-settings-tab', safe);
+      } catch { /* 隐私模式忽略 */ }
+    }
+  }
+
   function openAppSettings(sectionId) {
     if (!els.appSettings) return;
     if (!els.appSettings.open) els.appSettings.showModal();
-    if (sectionId) {
-      const section = document.getElementById(sectionId);
-      if (section) {
-        setTimeout(() => section.scrollIntoView({ block: 'start', behavior: 'smooth' }), 40);
-      }
+    let tab = SETTINGS_TAB_BY_SECTION[sectionId] || '';
+    if (!tab) {
+      try {
+        tab = localStorage.getItem('pixiv-settings-tab') || 'account';
+      } catch { tab = 'account'; }
+    }
+    showSettingsTab(tab, false);
+    if (sectionId && els.connectNote && els.connectNote.dataset.tone === 'error') {
+      els.connectNote.scrollIntoView({ block: 'nearest' });
     }
   }
 
@@ -803,6 +833,9 @@
       // 点弹窗外的遮罩关闭
       els.appSettings.addEventListener('click', (event) => {
         if (event.target === els.appSettings) els.appSettings.close();
+      });
+      els.appSettings.querySelectorAll('[data-settings-tab]').forEach((tab) => {
+        tab.addEventListener('click', () => showSettingsTab(tab.dataset.settingsTab));
       });
     }
   }

@@ -96,6 +96,8 @@ class UiAssetsTest(unittest.TestCase):
         self.assertIn('id="appSettings"', self.html)
         self.assertIn('id="menuPrefsBrowse"', self.html)
         self.assertIn('id="menuPrefsMain"', self.html)
+        self.assertIn('data-settings-tab="menus"', self.html)
+        self.assertIn('id="settingsMenus"', self.html)
         # 账号 / 背景不再用顶栏弹层
         self.assertNotIn('id="accountPop"', self.html)
         self.assertNotIn('id="bgBtn"', self.html)

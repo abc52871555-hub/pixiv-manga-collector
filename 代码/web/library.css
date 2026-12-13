@@ -1468,7 +1468,7 @@ body.font-kuaile :not(svg):not(path):not(code):not(pre):not(kbd) {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  max-height: 240px;
+  max-height: 340px;
   overflow-y: auto;
   padding-right: 4px;
 }
@@ -1483,3 +1483,31 @@ body.font-kuaile :not(svg):not(path):not(code):not(pre):not(kbd) {
 
 .bg-panel .bg-pop-head { margin-bottom: 6px; }
 .font-picker .font-menu { right: 0; left: auto; }
+
+/* 设置分类标签 */
+.settings-tabs {
+  display: flex;
+  gap: 4px;
+  margin: 0 0 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.settings-tabs button {
+  padding: 6px 15px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-soft);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.settings-tabs button:hover { background: var(--paper-deep); color: var(--ink); }
+
+.settings-tabs button.is-active {
+  background: var(--paper-deep);
+  color: var(--ink);
+  font-weight: 600;
+}
