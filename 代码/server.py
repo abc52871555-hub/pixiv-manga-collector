@@ -86,6 +86,9 @@ DESKTOP_KEY_PATH = os.path.join(
     os.path.expanduser("~"), "Desktop", "api", "pixiv_通行密钥.json"
 )
 
+# 下载完检查出数据残留的作品会被挪进这个目录，和干净作品分开
+RESIDUE_DIR_NAME = "有数据"
+
 DEFAULT_SETTINGS = {
     "proxy_mode": "system",          # system | direct | custom
     "proxy_url": "",
@@ -349,6 +352,71 @@ def _forget_work_dir(work_id):
         index.invalidate()
     except Exception:  # noqa: BLE001
         pass
+
+
+def _inspect_work_dir(work_dir, max_pages=3):
+    """检查作品目录里前几张图有没有元数据残留（元数据通常都在第一页）。"""
+    empty = {"has_metadata": False, "markers": [], "pages_checked": 0, "field_count": 0}
+    if _inspect_image is None or not work_dir or not os.path.isdir(work_dir):
+        return empty
+    names = []
+    try:
+        for entry in os.scandir(work_dir):
+            if entry.is_file() and os.path.splitext(entry.name)[1].lower() in ALLOWED_UPLOAD_EXT:
+                names.append(entry.name)
+    except OSError:
+        return empty
+    names.sort()
+    markers = []
+    has_metadata = False
+    field_count = 0
+    checked = 0
+    for name in names[:max_pages]:
+        try:
+            result = _inspect_image(os.path.join(work_dir, name), deep=True)
+        except Exception:  # noqa: BLE001 - 单张失败不影响判活
+            continue
+        checked += 1
+        if not isinstance(result, dict):
+            continue
+        if result.get("has_metadata"):
+            has_metadata = True
+        field_count = max(field_count, len(result.get("fields") or {}))
+        for marker in result.get("generation_markers") or []:
+            if marker not in markers:
+                markers.append(str(marker))
+        if len(markers) >= 12:
+            break
+    return {
+        "has_metadata": has_metadata,
+        "markers": markers[:12],
+        "pages_checked": checked,
+        "field_count": field_count,
+    }
+
+
+def _write_residue_report(work_dir, result):
+    """把检查结果写成 metadata_scan.json —— 下载库就是靠它标「命中」的。"""
+    payload = {
+        "has_metadata": bool(result.get("has_metadata")),
+        "markers": list(result.get("markers") or [])[:12],
+        "checked_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "pages_checked": int(result.get("pages_checked") or 0),
+        "exposure": {
+            "level": "high" if result.get("field_count") else "medium",
+            "summary": "下载后自动检查发现元数据残留",
+            "field_count": int(result.get("field_count") or 0),
+        },
+    }
+    path = os.path.join(work_dir, "metadata_scan.json")
+    tmp = path + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
+    except OSError:
+        _silent_remove(tmp)
+        raise
 
 
 def _init_library_index():
@@ -3318,6 +3386,61 @@ class DownloadJob:
 
         raise RuntimeError(f"第 {index + 1} 页下载失败（{last_error or '未知错误'}）")
 
+    # -- 下载后分类：有数据残留 / 无残留 ---------------------------------
+
+    def _classify_works(self):
+        """下载完逐个检查：有数据残留的挪到 <输出>/有数据/，干净的留在 作品/。"""
+        if _inspect_image is None:
+            return
+        with self.lock:
+            targets = [
+                (item["id"], item.get("dir"))
+                for item in self._items
+                if item.get("state") == "done" and item.get("dir")
+            ]
+        if not targets:
+            return
+        self.phase = "checking"
+        self._log("info", f"开始检查数据残留（{len(targets)} 个作品，每作品最多 3 页）…")
+        residue_root = os.path.join(STATE.output_dir, RESIDUE_DIR_NAME)
+        checked = 0
+        moved = 0
+        for work_id, work_dir in targets:
+            if self.cancel_event.is_set():
+                self._log("info", "已取消，停止数据残留检查")
+                break
+            try:
+                result = _inspect_work_dir(work_dir)
+            except Exception as exc:  # noqa: BLE001 - 单个检查失败不影响其它
+                self._log("warn", f"{work_id} 检查失败：{exc}")
+                continue
+            checked += 1
+            if not result.get("has_metadata"):
+                continue
+            try:
+                _write_residue_report(work_dir, result)
+            except Exception as exc:  # noqa: BLE001
+                self._log("warn", f"{work_id} 写检查报告失败：{exc}")
+            target = os.path.join(residue_root, os.path.basename(work_dir))
+            try:
+                os.makedirs(residue_root, exist_ok=True)
+                if os.path.exists(target):
+                    target = target + "_" + uuid.uuid4().hex[:4]
+                shutil.move(work_dir, target)
+            except OSError as exc:
+                self._log("warn", f"{work_id} 移动到 有数据/ 失败：{exc}")
+                continue
+            for item in self._items:
+                if item["id"] == work_id:
+                    item["dir"] = target
+                    break
+            _forget_work_dir(work_id)
+            _register_work_dir(target)
+            _library_cache["at"] = 0.0
+            moved += 1
+            self._log("warn", f"{work_id}《{os.path.basename(target).split('_', 1)[-1]}》有数据残留，已移动到 有数据/")
+        self._log("info", f"数据残留检查完成：检查 {checked} 个，{moved} 个有残留已分开保存")
+
     def _write_info(self, item, work_dir):
         """写 info.json（含全部元数据与原图地址），失败只记日志。"""
         if not work_dir or not item.get("_detail"):
@@ -3362,6 +3485,8 @@ class DownloadJob:
             self._prepare()
             if not self.cancel_event.is_set():
                 self._download_all()
+                if not self.cancel_event.is_set():
+                    self._classify_works()
         except PixivError as exc:
             with self.lock:
                 self.state = "error"

@@ -782,8 +782,8 @@
   <div class="browse-toolbar">
     <div class="browse-filters" id="browseFilters" role="group" aria-label="筛选">
       <button type="button" data-filter="all" class="is-active">全部 <b>0</b></button>
-      <button type="button" data-filter="ai">有 AI <b>0</b></button>
-      <button type="button" data-filter="clean">无 AI <b>0</b></button>
+      <button type="button" data-filter="ai">有残留 <b>0</b></button>
+      <button type="button" data-filter="clean">无残留 <b>0</b></button>
       <button type="button" data-filter="unscanned">未扫描 <b>0</b></button>
     </div>
     <label class="check browse-only-new">
@@ -796,7 +796,7 @@
       <span class="check-box" aria-hidden="true"></span>
       <span>只看 AI 标签</span>
     </label>
-    <button class="btn btn-outline btn-sm" id="browseScanBtn" type="button">扫描第一页 AI</button>
+    <button class="btn btn-outline btn-sm" id="browseScanBtn" type="button">扫描第一页残留</button>
     <button class="btn btn-quiet btn-sm" id="browseClearScan" type="button" hidden>清空扫描结果</button>
     <span class="hint" id="browseScanStatus" role="status" aria-live="polite"></span>
     <button class="icon-btn browse-top" id="browseTopBtn" type="button" aria-label="回到顶部" title="回到顶部" hidden>
@@ -806,6 +806,13 @@
 
   <div class="browse-feed" id="browseFeed"></div>
   <div id="browseSentinel" class="browse-sentinel" aria-hidden="true"></div>
+
+  <div class="browse-job" id="browseJob" hidden>
+    <span class="browse-job-dot" aria-hidden="true"></span>
+    <span class="browse-job-text" id="browseJobText">下载中…</span>
+    <span class="browse-job-track"><i id="browseJobBar"></i></span>
+    <button class="btn btn-quiet btn-sm" id="browseJobStop" type="button">停止</button>
+  </div>
 
   <footer class="browse-foot">
     <button class="btn btn-outline btn-sm" id="browseMoreBtn" type="button" hidden>加载更多</button>

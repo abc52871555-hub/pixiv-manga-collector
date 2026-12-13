@@ -125,6 +125,10 @@
     browseSentinel: $('#browseSentinel'),
     browseMenu: $('#browseMenu'),
     browseDetail: $('#browseDetail'),
+    browseJob: $('#browseJob'),
+    browseJobText: $('#browseJobText'),
+    browseJobBar: $('#browseJobBar'),
+    browseJobStop: $('#browseJobStop'),
     bdTitle: $('#bdTitle'),
     bdThumb: $('#bdThumb'),
     bdThumbBtn: $('#bdThumbBtn'),
@@ -2127,7 +2131,7 @@
     if (item.hit) {
       const hit = document.createElement('span');
       hit.className = 'library-badge is-hit';
-      hit.textContent = '命中';
+      hit.textContent = '有数据残留';
       badges.appendChild(hit);
     }
     if (item.x_restrict > 0) {
@@ -3597,6 +3601,9 @@
         scanDone: 0,
         menuItem: null,
         detailItem: null,
+        jobId: '',
+        jobTimer: null,
+        jobItem: null,
       };
     }
     return state.browse;
@@ -3613,6 +3620,11 @@
       renderBrowseFeed();
       updateBrowseScanUi();
     }
+    // 之前开的下载还在跑：把进度条接回来
+    if (browse.jobId) {
+      setBrowseJobBar(true);
+      pollBrowseJob(browse.jobId);
+    }
   }
 
   function closeBrowseWindow() {
@@ -3622,6 +3634,13 @@
     hideBrowseMenu();
     closeBrowseDetail();
     closeBrowseViewer();
+    // 逛逛里还在下载：关窗后交给主界面继续显示进度，别让任务变成"看不见"
+    const browse = browseState();
+    if (browse.jobId) {
+      clearTimeout(browse.jobTimer);
+      browse.jobTimer = null;
+      if (state.jobId) pollJob();
+    }
   }
 
   function setBrowseSource(source, options = {}) {
@@ -3815,14 +3834,19 @@
       badge.title = verdict.error || '';
     } else if (verdict.ai) {
       badge.className = 'browse-badge is-ai';
-      badge.textContent = 'AI';
-      badge.title = (verdict.markers || []).join(' · ') || '检出 AI 痕迹';
+      badge.textContent = '有数据残留';
+      badge.title = (verdict.markers || []).join(' · ') || '第一页检出元数据残留';
     } else {
       badge.className = 'browse-badge is-clean';
-      badge.textContent = '无 AI';
-      badge.title = '第一页没有发现 AI 痕迹';
+      badge.textContent = '无残留';
+      badge.title = '第一页没有发现元数据残留';
     }
     return badge;
+  }
+
+  function browseHasResidue(item) {
+    const verdict = browseState().verdicts[item.id];
+    return Boolean(verdict && verdict.ok && verdict.ai);
   }
 
   function browseIllustCard(item) {
@@ -3857,6 +3881,7 @@
     }
     const verdictBadge = browseVerdictBadge(item);
     if (verdictBadge) thumb.appendChild(verdictBadge);
+    if (browseHasResidue(item)) card.classList.add('has-residue');
     thumb.addEventListener('click', () => openBrowseViewer(item));
     thumb.addEventListener('dblclick', () => openBrowseViewer(item));
     card.appendChild(thumb);
@@ -3987,7 +4012,7 @@
       els.browseScanBtn.disabled = browse.scanBusy || !candidates.length;
       els.browseScanBtn.textContent = browse.scanBusy
         ? `扫描中 ${browse.scanDone}/${browse.scanTotal}`
-        : (candidates.length ? `扫描第一页 AI（${candidates.length}）` : '已全部扫描');
+        : (candidates.length ? `扫描第一页残留（${candidates.length}）` : '已全部扫描');
     }
     if (els.browseClearScan) {
       const hasVerdicts = Object.keys(browse.verdicts).length > 0;
@@ -3997,7 +4022,7 @@
       const counts = browseCounts();
       if (els.browseScanStatus && !els.browseScanStatus.textContent) {
         els.browseScanStatus.textContent = counts.ai
-          ? `已标注 ${counts.ai} 个有 AI 痕迹`
+          ? `已标注 ${counts.ai} 个有数据残留`
           : '';
       }
     }
@@ -4042,18 +4067,18 @@
         browse.scanDone += chunk.length;
         const counts = browseCounts();
         setBrowseScanStatus(
-          `扫描中 ${browse.scanDone}/${browse.scanTotal}：已发现 ${counts.ai} 个有 AI 痕迹`,
+          `扫描中 ${browse.scanDone}/${browse.scanTotal}：已发现 ${counts.ai} 个有数据残留`,
         );
         updateBrowseScanUi();
         renderBrowseFeed();
       }
       const counts = browseCounts();
       setBrowseScanStatus(
-        `扫描完成：${counts.ai} 个有 AI 痕迹${failCount ? `，${failCount} 个没扫成` : ''}`,
+        `扫描完成：${counts.ai} 个有数据残留${failCount ? `，${failCount} 个没扫成` : ''}`,
         'ok',
       );
       if (aiCount && browse.filter === 'all') {
-        showToast(`发现 ${aiCount} 个有 AI 痕迹，可用「有 AI」筛选`);
+        showToast(`发现 ${aiCount} 个有数据残留，可用「有残留」筛选`);
       }
     } catch (err) {
       setBrowseScanStatus(`扫描失败：${err.message}`, 'error');
@@ -4173,7 +4198,7 @@
       chip.textContent = '未扫描';
       els.bdVerdict.appendChild(chip);
       const hint = document.createElement('span');
-      hint.textContent = ' 点「扫描第一页 AI」后会标出结果';
+      hint.textContent = ' 点「扫描第一页残留」后会标出结果';
       els.bdVerdict.appendChild(hint);
       return;
     }
@@ -4185,10 +4210,10 @@
       return;
     }
     chip.classList.add(verdict.ai ? 'is-ai' : 'is-clean');
-    chip.textContent = verdict.ai ? '检出 AI 痕迹' : '未发现 AI 痕迹';
+    chip.textContent = verdict.ai ? '有数据残留' : '无残留';
     els.bdVerdict.appendChild(chip);
     els.bdVerdict.appendChild(document.createTextNode(
-      verdict.ai ? (verdict.evidence || '') : '第一页没有命中生成痕迹',
+      verdict.ai ? (verdict.evidence || '') : '第一页没有命中数据残留',
     ));
     const markers = Array.isArray(verdict.markers) ? verdict.markers : [];
     if (markers.length) {
@@ -4214,13 +4239,115 @@
     showToast(`已加入下载列表：${item.title || item.id}`);
   }
 
+  function setBrowseJobBar(visible) {
+    if (!els.browseJob) return;
+    els.browseJob.hidden = !visible;
+    els.browseJob.classList.remove('is-done', 'is-fail');
+    if (visible && els.browseJobBar) els.browseJobBar.style.width = '0%';
+  }
+
+  function browseJobLine(job) {
+    const works = Number(job.total_works) || 0;
+    const done = Number(job.done_works) || 0;
+    const pages = Number(job.total_pages) || 0;
+    const donePages = Number(job.done_pages) || 0;
+    const bytes = humanBytes(Number(job.total_bytes) || 0);
+    if (job.phase === 'checking') {
+      return `下载完成，正在检查数据残留…（${done}/${works} 个作品，${bytes}）`;
+    }
+    const speed = (Number(job.speed_bps) || 0) / (1024 * 1024);
+    const parts = [`下载中 ${done}/${works} 个`];
+    if (pages) parts.push(`${donePages}/${pages} 页`);
+    if (bytes !== '0 B') parts.push(bytes);
+    if (speed > 0.01) parts.push(`${speed.toFixed(2)} MB/s`);
+    return parts.join(' · ');
+  }
+
+  function browseJobRatio(job) {
+    if (job.phase === 'checking' || ['done', 'cancelled', 'error'].includes(job.state)) return 1;
+    const works = Number(job.total_works) || 0;
+    if (works > 0) return Math.min(1, (Number(job.done_works) || 0) / works);
+    const pages = Number(job.total_pages) || 0;
+    if (pages > 0) return Math.min(1, (Number(job.done_pages) || 0) / pages);
+    return 0.08;
+  }
+
+  async function pollBrowseJob(jobId) {
+    const browse = browseState();
+    if (!jobId || browse.jobId !== jobId) return;
+    try {
+      const data = await api(`/api/jobs/${encodeURIComponent(jobId)}`);
+      const job = data.job;
+      if (!job) return;
+      if (els.browseJobText) els.browseJobText.textContent = browseJobLine(job);
+      if (els.browseJobBar) els.browseJobBar.style.width = Math.round(browseJobRatio(job) * 100) + '%';
+      if (['done', 'cancelled', 'error'].includes(job.state)) {
+        finishBrowseJob(job);
+        return;
+      }
+      browse.jobTimer = setTimeout(() => pollBrowseJob(jobId), 1200);
+    } catch (err) {
+      if (els.browseJobText) els.browseJobText.textContent = `读取进度失败：${err.message}`;
+      browse.jobTimer = setTimeout(() => pollBrowseJob(jobId), 2500);
+    }
+  }
+
+  function finishBrowseJob(job) {
+    const browse = browseState();
+    clearTimeout(browse.jobTimer);
+    browse.jobTimer = null;
+    browse.jobId = '';
+    state.jobId = null;
+    els.dock.dataset.state = 'idle';
+    els.cancelBtn.hidden = true;
+    const done = Number(job.done_works) || 0;
+    const failed = Number(job.failed_works) || 0;
+    const bytes = humanBytes(Number(job.total_bytes) || 0);
+    if (els.browseJob) {
+      els.browseJob.classList.remove('is-running');
+      els.browseJob.classList.add(job.state === 'done' ? 'is-done' : 'is-fail');
+    }
+    if (els.browseJobBar) els.browseJobBar.style.width = '100%';
+    if (els.browseJobText) {
+      if (job.state === 'done') {
+        els.browseJobText.textContent = `已完成 ${done} 个作品（${bytes}）· 自动分开：干净的在 作品/，有残留的在 有数据/`;
+      } else if (job.state === 'cancelled') {
+        els.browseJobText.textContent = `已停止：完成 ${done} 个作品${failed ? `，失败 ${failed} 个` : ''}`;
+      } else {
+        const reason = job.errors && job.errors[0] ? job.errors[0].message : '未知错误';
+        els.browseJobText.textContent = `下载失败：${reason}`;
+      }
+    }
+    const item = browse.jobItem;
+    if (item && job.state === 'done') {
+      item.already_downloaded = true;
+      renderBrowseFeed();
+      showToast(`逛逛里下载完成：${item.title || item.id}`);
+    }
+    browse.jobItem = null;
+    setTimeout(() => {
+      if (!browseState().jobId) setBrowseJobBar(false);
+    }, 15000);
+  }
+
+  async function stopBrowseJob() {
+    const browse = browseState();
+    if (!browse.jobId) return;
+    if (els.browseJobText) els.browseJobText.textContent = '正在停止…';
+    try {
+      await api(`/api/jobs/${encodeURIComponent(browse.jobId)}/cancel`, { method: 'POST', body: {} });
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  }
+
   async function browseDownload(item, button) {
     if (!state.connected) {
       showToast('请先连接账号（右上角「连接账号」或重启程序自动连接）', 'error');
       return;
     }
     if (state.jobId) {
-      showToast('已有下载任务在跑：先等它结束，或点右上角「全部停止」', 'error');
+      showToast('已有下载任务在跑：等它结束，或点进度条上的「停止」', 'error');
       return;
     }
     const label = button ? button.textContent : '';
@@ -4249,30 +4376,28 @@
           skip_existing: els.skipExisting.checked,
         },
       });
-      if (els.browseStatus) {
-        els.browseStatus.textContent = `已开始下载「${item.title || item.id}」，关掉窗口看进度`;
-      }
+      const browse = browseState();
       state.jobId = data.job_id;
+      browse.jobId = data.job_id;
+      browse.jobItem = item;
+      // 主界面 dock 同步成"运行中"，但人留在逛逛窗口里看进度
       els.dock.dataset.state = 'running';
       els.openOutputBtn.hidden = true;
       els.cancelBtn.hidden = false;
       els.retryFailedBtn.hidden = true;
       els.sparkNote.hidden = true;
       els.logWrap.hidden = false;
-      state.sparkPoints = [];
-      resetProgress(1);
-      showToast(`已开始下载：${item.title || item.id}（存到 输出/作品）`);
-      pollJob();
-      closeBrowseWindow();
+      setBrowseJobBar(true);
+      if (els.browseJobText) els.browseJobText.textContent = `准备下载：${item.title || item.id}`;
+      if (els.browseJobBar) els.browseJobBar.style.width = '6%';
+      pollBrowseJob(data.job_id);
+      showToast(`已在逛逛里开始下载：${item.title || item.id}`);
     } catch (err) {
       if (button) {
         button.disabled = false;
         button.textContent = label || '下载到库';
       }
       showToast(err.message, 'error');
-      if (els.browseStatus) {
-        els.browseStatus.textContent = `下载失败：${err.message}`;
-      }
     }
   }
 
@@ -4333,6 +4458,7 @@
       });
     }
     els.browseScanBtn.addEventListener('click', scanBrowseItems);
+    if (els.browseJobStop) els.browseJobStop.addEventListener('click', stopBrowseJob);
     if (els.browseClearScan) {
       els.browseClearScan.addEventListener('click', () => {
         browseState().verdicts = {};
