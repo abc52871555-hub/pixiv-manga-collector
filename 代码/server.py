@@ -4449,6 +4449,10 @@ class ScanJob:
 
     def _discover_related_batch(self, batch):
         """相关推荐模式：沿 related 队列找 AI 作品，供扫描批次使用。"""
+        if self._seed_queue:
+            self._drain_seed_queue(batch)
+            if len(batch) >= self.batch_size:
+                return batch
         if self._related_crawl is None:
             return batch
         attempts = 0

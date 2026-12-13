@@ -231,6 +231,21 @@ class R18FilterTest(unittest.TestCase):
         finally:
             server.STATE.client = old_client
 
+    def test_related_scan_drains_seed_queue_first(self):
+        old_client = server.STATE.client
+        server.STATE.client = FakeScanClient()
+        try:
+            job = server.ScanJob("t3", {
+                "mode": "related", "ids": [1], "batch_size": 1,
+                "r18": False, "exclude_r18g": True, "seed_ids": [1],
+            })
+            job._load_words()
+            batch = []
+            job._discover_related_batch(batch)
+            self.assertEqual([item["id"] for item in batch], [1])
+        finally:
+            server.STATE.client = old_client
+
     def test_scan_seed_queue_respects_blocked(self):
         old_client = server.STATE.client
         server.STATE.client = FakeScanClient()

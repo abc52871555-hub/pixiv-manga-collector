@@ -124,6 +124,19 @@ class UiAssetsTest(unittest.TestCase):
         self.assertNotIn('id="tabSimilar"', self.html)
         self.assertIn('syncWorksModeFromIds', self.js)
 
+    def test_top_download_and_no_exact(self):
+        self.assertIn('id="downloadTopBtn"', self.html)
+        self.assertNotIn('id="idActionSwitch"', self.html)
+        self.assertNotIn('id="idActionExact"', self.html)
+
+    def test_main_menu_has_browse_actions(self):
+        for key in ('bookmarkPublic', 'bookmarkPrivate', 'follow', 'block', 'copyTags'):
+            self.assertIn(key, self.js)
+
+    def test_related_ai_scan_supported(self):
+        self.assertIn('/api/related/start', self.js)
+        self.assertIn('item.is_ai', self.js)
+
     def test_scan_button_moved_to_header(self):
         scan_index = self.html.index('id="scanBtn"')
         tools_index = self.html.index('class="ws-tools"')

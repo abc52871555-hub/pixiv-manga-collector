@@ -125,10 +125,6 @@
             <label for="idInput">作品 ID（可选）</label>
             <button class="btn btn-outline btn-sm save-input-btn" id="saveIdsBtn" type="button" title="保存输入框里的作品 ID；输入框为空时保存当前已选 ID">保存</button>
           </div>
-          <div class="mode-switch" id="idActionSwitch" role="group" aria-label="作品 ID 的用法">
-            <button class="mode-switch-btn is-active" id="idActionSimilar" type="button">找相似</button>
-            <button class="mode-switch-btn" id="idActionExact" type="button">只取这些</button>
-          </div>
           <textarea id="idInput" rows="3" spellcheck="false" placeholder="每行一个，或用逗号分隔：12345678, 87654321"></textarea>
           <div class="chips" id="idChips" aria-live="polite"></div>
           <div class="history-line" id="idHistoryWrap" hidden>
@@ -363,6 +359,7 @@
         <p id="resultSummary">还没有结果</p>
       </div>
       <div class="ws-tools">
+        <button class="btn btn-primary btn-sm" id="downloadTopBtn" type="button" disabled>下载所选</button>
         <button class="btn btn-primary btn-sm" id="scanBtn" type="button">
           <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="9" cy="9" r="5.5"/><path d="m13.2 13.2 3.6 3.6"/></svg>
           扫描匹配作品

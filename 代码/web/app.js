@@ -322,6 +322,7 @@
     pageCounter: $('#pageCounter'),
     byteCounter: $('#byteCounter'),
     downloadBtn: $('#downloadBtn'),
+    downloadTopBtn: $('#downloadTopBtn'),
     cancelBtn: $('#cancelBtn'),
     openOutputBtn: $('#openOutputBtn'),
     openOutputTop: $('#openOutputTop'),
@@ -3650,6 +3651,13 @@
       add('tagsAll', '加入全部标签到标签池', () => addTagsFromWork(item, false));
       add('seed', '把作品加入种子列表', () => addSeedFromWork(item));
     }
+    add('bookmarkPublic', '收藏到 P 站（公开）', () => browseBookmark(item, 'public'));
+    add('bookmarkPrivate', '收藏（私密）', () => browseBookmark(item, 'private'));
+    add('follow', '关注该作者', () => browseFollow(item.author));
+    add('block', isAuthorBlocked(item.author && item.author.id)
+      ? '取消拉黑该作者'
+      : '拉黑该作者（不再显示他的作品）', () => toggleBlockAuthor(item.author));
+    add('copyTags', '复制标签', () => browseCopyTags(item));
     if (count) {
       const divider = document.createElement('hr');
       els.cardMenu.appendChild(divider);
@@ -5140,10 +5148,18 @@
     { id: 'copyId', label: '复制作品 ID' },
   ];
 
+  const MENU_PREFS_VERSION = 2;
+  const MENU_MAIN_V2_ITEMS = ['bookmarkPublic', 'bookmarkPrivate', 'follow', 'block', 'copyTags'];
+
   const MAIN_MENU_DEFS = [
     { id: 'seed', label: '把作品加入种子列表' },
     { id: 'tagsStyle', label: '只加画风标签到标签池' },
     { id: 'tagsAll', label: '加入全部标签到标签池' },
+    { id: 'bookmarkPublic', label: '收藏到 P 站（公开）' },
+    { id: 'bookmarkPrivate', label: '收藏（私密）' },
+    { id: 'follow', label: '关注该作者' },
+    { id: 'block', label: '拉黑作者' },
+    { id: 'copyTags', label: '复制标签' },
     { id: 'pixiv', label: '在 Pixiv 打开详细页' },
     { id: 'copyLink', label: '复制作品链接' },
     { id: 'copyId', label: '复制作品 ID' },
@@ -5171,12 +5187,20 @@
       browse: pick('browse', BROWSE_MENU_DEFS),
       main: pick('main', MAIN_MENU_DEFS),
     };
+    if (saved && saved.version !== MENU_PREFS_VERSION) {
+      const mainSet = new Set(state.menuPrefs.main);
+      MENU_MAIN_V2_ITEMS.forEach((id) => mainSet.add(id));
+      state.menuPrefs.main = Array.from(mainSet);
+    }
     renderMenuPrefs();
   }
 
   function saveMenuPrefs() {
     try {
-      localStorage.setItem(MENU_PREFS_KEY, JSON.stringify(state.menuPrefs));
+      localStorage.setItem(MENU_PREFS_KEY, JSON.stringify({
+        version: MENU_PREFS_VERSION,
+        ...state.menuPrefs,
+      }));
     } catch { /* 隐私模式忽略 */ }
   }
 
@@ -6348,6 +6372,10 @@
       ? `<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v9"/><path d="m6.2 8.6 3.8 3.8 3.8-3.8"/><path d="M4 15.5h12"/></svg>下载所选 ${count} 个`
       : '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v9"/><path d="m6.2 8.6 3.8 3.8 3.8-3.8"/><path d="M4 15.5h12"/></svg>下载所选';
     els.cancelBtn.hidden = !running;
+    if (els.downloadTopBtn) {
+      els.downloadTopBtn.disabled = els.downloadBtn.disabled;
+      els.downloadTopBtn.textContent = count > 0 && !running ? `下载所选 ${count} 个` : '下载所选';
+    }
   }
 
   /* ── 下载任务 ───────────────────────────────────── */
@@ -6775,10 +6803,10 @@
       showToast('请先连接账号再开启 AI 扫描', 'error');
       return;
     }
-    if (state.mode === 'related' || state.mode === 'user') {
+    if (state.mode === 'user') {
       els.aiScanToggle.checked = false;
-      setScanStatus('AI 扫描只支持「按标签」和「按作品找相似」两个方向', 'error');
-      showToast('按作者 / 相关推荐方向请用结果工具栏的扫描，AI 扫描请切到标签或找相似', 'error');
+      setScanStatus('AI 扫描暂时不支持「按作者」方向', 'error');
+      showToast('按作者方向请用结果工具栏的扫描；AI 扫描请切到找作品或相关推荐', 'error');
       return;
     }
     if (state.mode === 'tag' && !state.tags.length) {
@@ -6800,14 +6828,27 @@
     els.aiScanToggle.checked = true;
     try {
       const config = scanConfigPayload();
-      const payload = currentPreviewPayload();
-      payload.limit = Number(config.batch_size) || 10;
-      const data = await api('/api/preview', { method: 'POST', body: payload });
-      const items = dropBlockedAuthors(Array.isArray(data.items) ? data.items : []);
+      let previewItems = [];
+      if (state.mode === 'related') {
+        const payload = relatedPayload();
+        payload.batch_size = Number(config.batch_size) || 10;
+        const data = await api('/api/related/start', { method: 'POST', body: payload });
+        previewItems = Array.isArray(data.items) ? data.items : [];
+      } else {
+        const payload = currentPreviewPayload();
+        payload.limit = Number(config.batch_size) || 10;
+        const data = await api('/api/preview', { method: 'POST', body: payload });
+        previewItems = Array.isArray(data.items) ? data.items : [];
+      }
+      // 只扫 Pixiv 标记为 AI 的作品，确认列表也只显示这些
+      const items = dropBlockedAuthors(previewItems).filter((item) => item && item.is_ai);
       if (!items.length) {
         els.aiScanToggle.checked = false;
-        setScanStatus('当前方向/筛选没有可扫描的作品', 'error');
-        showToast('当前方向/筛选没有可扫描的作品', 'error');
+        const reason = previewItems.length
+          ? '这批里没有带 AI 标记的作品，扫描已取消'
+          : '当前方向/筛选没有可扫描的作品';
+        setScanStatus(reason, 'error');
+        showToast(reason, 'error');
         return;
       }
       state.scan.pendingConfig = config;
@@ -7562,6 +7603,7 @@
     if (els.mainScanBtn) els.mainScanBtn.addEventListener('click', scanMainItems);
     window.addEventListener('scroll', maybeAutoLoadSimilar, { passive: true });
     els.downloadBtn.addEventListener('click', startDownload);
+    if (els.downloadTopBtn) els.downloadTopBtn.addEventListener('click', startDownload);
     els.cancelBtn.addEventListener('click', cancelJob);
     els.retryFailedBtn.addEventListener('click', retryFailedDownloads);
     els.openOutputBtn.addEventListener('click', openOutput);
