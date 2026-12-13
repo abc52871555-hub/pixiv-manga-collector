@@ -1351,6 +1351,7 @@ def illust_author(illust):
         "id": _int(get(user, "id", default=0)),
         "name": str(get(user, "name", default="") or ""),
         "account": str(get(user, "account", default="") or ""),
+        "followed": bool(get(user, "is_followed", default=False)),
     }
 
 
@@ -2397,6 +2398,84 @@ def api_user_follow(payload):
     STATE.client.user_follow_add(user_id, restrict=restrict, budget=ApiBudget(2))
     safe_print(f"[关注] 画师 {user_id} → {restrict}", flush=True)
     return {"ok": True, "user_id": user_id, "restrict": restrict}
+
+
+# ---------------------------------------------------------------------------
+# 界面背景图（存在 输出/.ui/，只在本机）
+# ---------------------------------------------------------------------------
+
+UI_SUBDIR = ".ui"
+BACKGROUND_MAX_BYTES = 16 * 1024 * 1024
+BACKGROUND_EXT_TYPES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+}
+
+
+def _ui_dir():
+    target = os.path.join(STATE.output_dir, UI_SUBDIR)
+    os.makedirs(target, exist_ok=True)
+    return target
+
+
+def _sniff_image_ext(raw):
+    """按文件头判断图片类型，避免把任意文件当背景。"""
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png"
+    if raw.startswith(b"\xff\xd8\xff"):
+        return ".jpg"
+    if raw[:6] in (b"GIF87a", b"GIF89a"):
+        return ".gif"
+    if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return ".webp"
+    return ""
+
+
+def find_ui_background():
+    target = _ui_dir()
+    for ext in BACKGROUND_EXT_TYPES:
+        path = os.path.join(target, "background" + ext)
+        if os.path.isfile(path):
+            return path
+    return ""
+
+
+def api_ui_background_set(raw, filename=""):
+    if not raw:
+        raise PixivError("没有收到图片数据", 400)
+    if len(raw) > BACKGROUND_MAX_BYTES:
+        raise PixivError("图片太大（上限 16MB）", 400)
+    ext = _sniff_image_ext(raw)
+    if not ext:
+        raise PixivError("只支持 PNG / JPG / GIF / WEBP 图片", 400)
+    folder = _ui_dir()
+    for name in os.listdir(folder):
+        if name.startswith("background."):
+            try:
+                os.remove(os.path.join(folder, name))
+            except OSError:
+                pass
+    path = os.path.join(folder, "background" + ext)
+    with open(path, "wb") as handle:
+        handle.write(raw)
+    safe_print(f"[界面] 背景图已保存：{path}（{len(raw) // 1024} KB）", flush=True)
+    return {"ok": True, "bytes": len(raw), "ext": ext}
+
+
+def api_ui_background_clear():
+    folder = _ui_dir()
+    removed = 0
+    for name in os.listdir(folder):
+        if name.startswith("background."):
+            try:
+                os.remove(os.path.join(folder, name))
+                removed += 1
+            except OSError:
+                pass
+    safe_print(f"[界面] 已清除背景图（{removed} 个文件）", flush=True)
+    return {"ok": True, "removed": removed}
 
 
 # ---------------------------------------------------------------------------
@@ -6292,6 +6371,16 @@ class Handler(BaseHTTPRequestHandler):
             body, ctype = api_input_thumb((query.get("p") or [""])[0])
             self._send_bytes(body, ctype, cache="private, max-age=120")
             return
+        if path == "/api/ui/background":
+            target = find_ui_background()
+            if not target:
+                self._send_json({"ok": False, "error": "还没有设置背景图"}, 404)
+                return
+            ext = os.path.splitext(target)[1].lower()
+            with open(target, "rb") as handle:
+                body = handle.read()
+            self._send_bytes(body, BACKGROUND_EXT_TYPES.get(ext, "application/octet-stream"), cache="no-store")
+            return
         if path == "/api/input/file":
             body, ctype = api_input_file((query.get("p") or [""])[0])
             self._send_bytes(body, ctype, cache="private, max-age=600")
@@ -6397,6 +6486,14 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/user/follow":
             self._send_json(api_user_follow(self._read_json()))
+            return
+        if path == "/api/ui/background":
+            raw = self._read_raw(BACKGROUND_MAX_BYTES)
+            raw_name = urllib.parse.unquote(self.headers.get("X-File-Name") or "background")
+            self._send_json(api_ui_background_set(raw, raw_name))
+            return
+        if path == "/api/ui/background/clear":
+            self._send_json(api_ui_background_clear())
             return
         if path == "/api/stop-all":
             self._send_json(api_stop_all())

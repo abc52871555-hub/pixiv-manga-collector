@@ -19,6 +19,20 @@
     account: $('#account'),
     accountWrap: $('#accountWrap'),
     accountPop: $('#accountPop'),
+    appBg: $('#appBg'),
+    bgWrap: $('#bgWrap'),
+    bgBtn: $('#bgBtn'),
+    bgPop: $('#bgPop'),
+    bgPick: $('#bgPick'),
+    bgFile: $('#bgFile'),
+    bgClear: $('#bgClear'),
+    bgBlur: $('#bgBlur'),
+    bgBlurVal: $('#bgBlurVal'),
+    cardAlpha: $('#cardAlpha'),
+    cardAlphaVal: $('#cardAlphaVal'),
+    btnAlpha: $('#btnAlpha'),
+    btnAlphaVal: $('#btnAlphaVal'),
+    bgState: $('#bgState'),
     shell: $('.shell'),
     railCollapse: $('#railCollapse'),
     railExpand: $('#railExpand'),
@@ -345,6 +359,7 @@
     sparkPoints: [],
     toastTimer: null,
     saved: [],
+    ui: { blur: 0, cardAlpha: 1, btnAlpha: 1, hasBg: false, bgUrl: '' },
     resultSummaryText: '还没有结果',
     extractSession: null,
     extractUrl: '',
@@ -839,6 +854,196 @@
     setRailCollapsed(savedCollapsed === '1', false);
   }
 
+  /* ── 背景图与界面透明度 ─────────────────────────── */
+
+  const UI_STYLE_KEY = 'pixiv-ui-appearance';
+
+  function clampNumber(value, min, max) {
+    return Math.min(max, Math.max(min, value));
+  }
+
+  function applyUiAppearance() {
+    const ui = state.ui;
+    const root = document.documentElement;
+    root.style.setProperty('--ui-bg-blur', `${ui.blur}px`);
+    root.style.setProperty('--ui-card-alpha', String(ui.cardAlpha));
+    root.style.setProperty('--ui-button-alpha', String(ui.btnAlpha));
+    document.body.classList.toggle('ui-cards', ui.cardAlpha < 0.999);
+    document.body.classList.toggle('ui-buttons', ui.btnAlpha < 0.999);
+    if (els.bgBlur) els.bgBlur.value = String(ui.blur);
+    if (els.bgBlurVal) els.bgBlurVal.textContent = String(ui.blur);
+    const cardPct = Math.round(ui.cardAlpha * 100);
+    const btnPct = Math.round(ui.btnAlpha * 100);
+    if (els.cardAlpha) els.cardAlpha.value = String(cardPct);
+    if (els.cardAlphaVal) els.cardAlphaVal.textContent = String(cardPct);
+    if (els.btnAlpha) els.btnAlpha.value = String(btnPct);
+    if (els.btnAlphaVal) els.btnAlphaVal.textContent = String(btnPct);
+  }
+
+  function saveUiAppearance() {
+    try {
+      localStorage.setItem(UI_STYLE_KEY, JSON.stringify({
+        blur: state.ui.blur,
+        cardAlpha: state.ui.cardAlpha,
+        btnAlpha: state.ui.btnAlpha,
+      }));
+    } catch { /* 隐私模式忽略 */ }
+  }
+
+  function loadUiAppearance() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(UI_STYLE_KEY) || '{}') || {};
+      if (Number.isFinite(saved.blur)) state.ui.blur = clampNumber(saved.blur, 0, 24);
+      if (Number.isFinite(saved.cardAlpha)) state.ui.cardAlpha = clampNumber(saved.cardAlpha, 0.2, 1);
+      if (Number.isFinite(saved.btnAlpha)) state.ui.btnAlpha = clampNumber(saved.btnAlpha, 0.2, 1);
+    } catch { /* 忽略坏数据 */ }
+    applyUiAppearance();
+  }
+
+  function applyBackgroundImage(url) {
+    if (!els.appBg) return;
+    if (state.ui.bgUrl && state.ui.bgUrl !== url && state.ui.bgUrl.startsWith('blob:')) {
+      URL.revokeObjectURL(state.ui.bgUrl);
+    }
+    state.ui.bgUrl = url || '';
+    if (url) {
+      els.appBg.style.setProperty('--ui-bg-image', `url("${url}")`);
+      els.appBg.hidden = false;
+      document.body.classList.add('ui-bg');
+      state.ui.hasBg = true;
+      if (els.bgState) els.bgState.textContent = '已设置';
+      if (els.bgClear) els.bgClear.disabled = false;
+    } else {
+      els.appBg.hidden = true;
+      els.appBg.style.removeProperty('--ui-bg-image');
+      document.body.classList.remove('ui-bg');
+      state.ui.hasBg = false;
+      if (els.bgState) els.bgState.textContent = '未设置';
+      if (els.bgClear) els.bgClear.disabled = true;
+    }
+    applyUiAppearance();
+  }
+
+  async function probeBackground() {
+    try {
+      const resp = await fetch('/api/ui/background', {
+        method: 'GET',
+        cache: 'no-store',
+        headers: { 'X-API-Token': state.apiToken || '' },
+      });
+      if (!resp.ok) {
+        applyBackgroundImage('');
+        return;
+      }
+      const blob = await resp.blob();
+      applyBackgroundImage(URL.createObjectURL(blob));
+    } catch {
+      applyBackgroundImage('');
+    }
+  }
+
+  async function uploadBackground(file) {
+    if (!file) return;
+    if (!/^image\/(png|jpeg|webp|gif)$/i.test(file.type || '')) {
+      showToast('只支持 PNG / JPG / WEBP / GIF 图片', 'error');
+      return;
+    }
+    if (file.size > 16 * 1024 * 1024) {
+      showToast('图片太大（上限 16MB）', 'error');
+      return;
+    }
+    const original = els.bgPick ? els.bgPick.textContent : '';
+    if (els.bgPick) {
+      els.bgPick.disabled = true;
+      els.bgPick.textContent = '上传中…';
+    }
+    try {
+      const resp = await fetch('/api/ui/background', {
+        method: 'POST',
+        headers: {
+          'X-API-Token': state.apiToken || '',
+          'Content-Type': 'application/octet-stream',
+          'X-File-Name': encodeURIComponent(file.name || 'background'),
+        },
+        body: file,
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+      applyBackgroundImage(URL.createObjectURL(file));
+      saveUiAppearance();
+      showToast('背景图已更新');
+    } catch (err) {
+      showToast(`背景图设置失败：${err.message}`, 'error');
+    } finally {
+      if (els.bgPick) {
+        els.bgPick.disabled = false;
+        els.bgPick.textContent = original || '选择本地图片';
+      }
+    }
+  }
+
+  async function clearBackground() {
+    try {
+      await api('/api/ui/background/clear', { method: 'POST', body: {} });
+      applyBackgroundImage('');
+      saveUiAppearance();
+      showToast('背景已清除');
+    } catch (err) {
+      showToast(`清除失败：${err.message}`, 'error');
+    }
+  }
+
+  function setBgPop(open) {
+    if (!els.bgPop || !els.bgBtn) return;
+    els.bgPop.hidden = !open;
+    els.bgBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  }
+
+  function bindBgPanel() {
+    if (!els.bgBtn || !els.bgPop) return;
+    els.bgBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      setBgPop(els.bgPop.hidden);
+    });
+    document.addEventListener('click', (event) => {
+      if (!els.bgPop || els.bgPop.hidden) return;
+      if (els.bgWrap && els.bgWrap.contains(event.target)) return;
+      setBgPop(false);
+    });
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && els.bgPop && !els.bgPop.hidden) setBgPop(false);
+    });
+    if (els.bgPick && els.bgFile) {
+      els.bgPick.addEventListener('click', () => els.bgFile.click());
+      els.bgFile.addEventListener('change', () => {
+        const file = els.bgFile.files && els.bgFile.files[0];
+        els.bgFile.value = '';
+        uploadBackground(file);
+      });
+    }
+    if (els.bgClear) els.bgClear.addEventListener('click', clearBackground);
+    if (els.bgBlur) {
+      els.bgBlur.addEventListener('input', () => {
+        state.ui.blur = clampNumber(Number(els.bgBlur.value) || 0, 0, 24);
+        applyUiAppearance();
+        saveUiAppearance();
+      });
+    }
+    if (els.cardAlpha) {
+      els.cardAlpha.addEventListener('input', () => {
+        state.ui.cardAlpha = clampNumber((Number(els.cardAlpha.value) || 100) / 100, 0.2, 1);
+        applyUiAppearance();
+        saveUiAppearance();
+      });
+    }
+    if (els.btnAlpha) {
+      els.btnAlpha.addEventListener('input', () => {
+        state.ui.btnAlpha = clampNumber((Number(els.btnAlpha.value) || 100) / 100, 0.2, 1);
+        applyUiAppearance();
+        saveUiAppearance();
+      });
+    }
+  }
   async function connect() {
     const token = els.tokenInput.value.trim();
     if (!token && !state.hasKeyFile) {
@@ -4063,8 +4268,18 @@
     title.textContent = item.title || `作品 ${item.id}`;
     title.title = item.title || '';
     const meta = document.createElement('p');
-    meta.textContent = `${item.author && item.author.name ? item.author.name : '未知作者'}`
-      + ` · ${Number(item.page_count) || 1} 页 · ♥ ${Number(item.bookmarks) || 0}`;
+    const authorName = item.author && item.author.name ? item.author.name : '未知作者';
+    meta.textContent = authorName;
+    if (item.author && item.author.followed) {
+      const mark = document.createElement('span');
+      mark.className = 'follow-mark';
+      mark.textContent = '已关注';
+      mark.title = '你在 Pixiv 关注了这位画师';
+      meta.appendChild(mark);
+    }
+    meta.appendChild(document.createTextNode(
+      ` · ${Number(item.page_count) || 1} 页 · ♥ ${Number(item.bookmarks) || 0}`,
+    ));
     const actions = document.createElement('div');
     actions.className = 'browse-card-actions';
     const viewBtn = document.createElement('button');
@@ -4426,6 +4641,7 @@
     if (els.bdMeta) {
       els.bdMeta.textContent = [
         `${item.author && item.author.name ? item.author.name : '未知作者'}`,
+        ...(item.author && item.author.followed ? ['已关注'] : []),
         `${Number(item.page_count) || 1} 页`,
         `♥ ${Number(item.bookmarks) || 0}`,
         item.already_downloaded ? '已下载' : '未下载',
@@ -6250,6 +6466,7 @@
 
   async function init() {
     loadSettings();
+    loadUiAppearance();
     loadSavedInputs();
     loadSavedSearches();
     bindTabs();
@@ -6433,6 +6650,8 @@
       state.outputDir = cfg.output_dir || '';
       state.hasKeyFile = !!cfg.has_key;
       applySettingsToUi(cfg.settings || null);
+      bindBgPanel();
+      probeBackground();
       if (cfg.has_key) {
         els.keySource.textContent = '已从密钥文件读取';
         els.keySource.title = cfg.key_file || '';

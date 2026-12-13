@@ -1041,3 +1041,114 @@ body.browse-open {
 
 
 
+
+/* ── 背景图与界面透明度 ─────────────────────────────── */
+
+#appBg {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  background-image: var(--ui-bg-image, none);
+  background-size: cover;
+  background-position: center;
+  filter: blur(var(--ui-bg-blur, 0px));
+  transform: scale(1.04);
+  pointer-events: none;
+}
+
+#appBg[hidden] { display: none; }
+
+body.ui-bg {
+  background-color: transparent;
+  background-image: none;
+}
+
+.bg-wrap { position: relative; }
+
+.bg-pop {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 10px);
+  z-index: 91;
+  width: min(344px, calc(100vw - 32px));
+  padding: 16px 18px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--paper-bright);
+  box-shadow: var(--shadow-lift);
+}
+
+.bg-pop[hidden] { display: none; }
+
+.bg-pop-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.bg-pop-head h2 { margin: 0; font-size: 15px; }
+
+.bg-pick-row { display: flex; gap: 8px; margin: 2px 0 6px; }
+
+.ui-slider {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 12px 0;
+  font-size: 12.5px;
+  color: var(--ink-soft);
+}
+
+.ui-slider b { color: var(--ink); font-family: var(--font-mono); }
+.ui-slider input[type="range"] { width: 100%; accent-color: var(--accent); }
+.bg-pop .field-note { margin: 6px 0 0; }
+
+/* 关注作者：轻微标注，不抢眼 */
+.follow-mark {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 0 5px;
+  border: 1px solid color-mix(in srgb, var(--moss) 40%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--moss) 8%, transparent);
+  font-size: 10px;
+  line-height: 15px;
+  color: var(--moss);
+  vertical-align: 1px;
+}
+
+/* 全局透明度：低于 100% 时才挂 body 上的 class */
+body.ui-cards :is(
+  .block, .card, .dock, .card-menu, .library-card,
+  .browse-card, .browse-detail, .browse-menu,
+  .scan-panel, .browse-job, .toast
+) {
+  background-color: color-mix(in srgb, var(--panel) calc(var(--ui-card-alpha, 1) * 100%), transparent);
+}
+
+body.ui-buttons :is(
+  .btn, .icon-btn, .rail-tab, .chip, .tab, .browse-filters button
+) {
+  background-color: color-mix(in srgb, var(--paper-bright) calc(var(--ui-button-alpha, 1) * 100%), transparent);
+}
+
+body.ui-buttons .browse-filters button.is-active,
+body.ui-buttons .browse-filters button[aria-pressed="true"] {
+  background-color: color-mix(in srgb, var(--accent) calc(var(--ui-button-alpha, 1) * 100%), transparent);
+}
+
+body.ui-buttons .btn.btn-primary,
+body.ui-buttons .btn.btn-primary:hover:not(:disabled) {
+  background-color: color-mix(in srgb, var(--accent) calc(var(--ui-button-alpha, 1) * 100%), transparent);
+}
+
+/* 有背景图时，整窗用「毛玻璃」而不是全透，避免底层文字透过窗口干扰阅读 */
+body.ui-bg .browse-window,
+body.ui-bg .library-inner,
+body.ui-bg .key-dialog-inner {
+  background-color: color-mix(in srgb, var(--paper) 74%, transparent);
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
+}
