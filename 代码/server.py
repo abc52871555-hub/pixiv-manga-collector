@@ -61,7 +61,7 @@ except Exception:  # noqa: BLE001 - 元数据模块缺失时仍可运行其他�
 # ---------------------------------------------------------------------------
 
 APP_NAME = "Pixiv 漫画采集器"
-APP_VERSION = "1.2.0"
+APP_VERSION = "2.0"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 WEB_DIR = os.path.join(BASE_DIR, "web")
