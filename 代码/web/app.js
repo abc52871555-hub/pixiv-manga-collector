@@ -4302,6 +4302,18 @@
         els.bdTags.appendChild(chip);
       });
     }
+    // 收藏 / 关注按钮跟随当前状态，别让人以为没点上
+    if (els.bdBookmark) {
+      const done = Boolean(browse.bookmarked[item.id]);
+      els.bdBookmark.textContent = done ? '已收藏' : '收藏到 P 站';
+      els.bdBookmark.disabled = done;
+    }
+    if (els.bdFollow) {
+      const authorId = item.author && (item.author.id || item.author.user_id);
+      const done = Boolean(authorId && browse.followed[Number(authorId)]);
+      els.bdFollow.textContent = done ? '已关注' : '关注作者';
+      els.bdFollow.disabled = done;
+    }
   }
 
   function renderBrowseDetailVerdict(item) {
@@ -4538,12 +4550,17 @@
 
   /* ── 收藏 / 关注（写回 Pixiv） ───────────────────── */
 
-  async function browseBookmark(item, restrict) {
+  async function browseBookmark(item, restrict, button) {
     if (!state.connected) {
-      showToast('请先连接账号', 'error');
+      showToast('还没连接账号：先点右上角「连接账号」，或重启程序自动连接', 'error');
       return;
     }
     const privateOn = restrict === 'private';
+    const label = button ? button.textContent : '';
+    if (button) {
+      button.disabled = true;
+      button.textContent = '收藏中…';
+    }
     try {
       await api('/api/bookmark', {
         method: 'POST',
@@ -4552,20 +4569,33 @@
       browseState().bookmarked[item.id] = true;
       showToast(`已收藏到 P 站（${privateOn ? '私密' : '公开'}）：${item.title || item.id}`);
       renderBrowseFeed();
+      if (button) {
+        button.textContent = '已收藏';
+        button.disabled = true;
+      }
     } catch (err) {
       showToast(`收藏失败：${err.message}`, 'error');
+      if (button) {
+        button.disabled = false;
+        button.textContent = label || '收藏到 P 站';
+      }
     }
   }
 
-  async function browseFollow(author) {
+  async function browseFollow(author, button) {
     if (!state.connected) {
-      showToast('请先连接账号', 'error');
+      showToast('还没连接账号：先点右上角「连接账号」，或重启程序自动连接', 'error');
       return;
     }
     const userId = author && (author.id || author.user_id);
     if (!userId) {
       showToast('这个作品没有作者信息', 'error');
       return;
+    }
+    const label = button ? button.textContent : '';
+    if (button) {
+      button.disabled = true;
+      button.textContent = '关注中…';
     }
     try {
       await api('/api/user/follow', {
@@ -4574,8 +4604,16 @@
       });
       browseState().followed[Number(userId)] = true;
       showToast(`已关注作者：${author.name || userId}`);
+      if (button) {
+        button.textContent = '已关注';
+        button.disabled = true;
+      }
     } catch (err) {
       showToast(`关注失败：${err.message}`, 'error');
+      if (button) {
+        button.disabled = false;
+        button.textContent = label || '关注作者';
+      }
     }
   }
 
@@ -4702,13 +4740,13 @@
     if (els.bdBookmark) {
       els.bdBookmark.addEventListener('click', () => {
         const item = browseState().detailItem;
-        if (item) browseBookmark(item, 'public');
+        if (item) browseBookmark(item, 'public', els.bdBookmark);
       });
     }
     if (els.bdFollow) {
       els.bdFollow.addEventListener('click', () => {
         const item = browseState().detailItem;
-        if (item && item.author) browseFollow(item.author);
+        if (item && item.author) browseFollow(item.author, els.bdFollow);
       });
     }
     if (els.browseAutoScan) {

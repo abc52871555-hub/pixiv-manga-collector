@@ -1365,7 +1365,8 @@ input[type="range"] {
   position: fixed;
   left: 50%;
   bottom: 24px;
-  z-index: 50;
+  /* 必须盖住逛逛窗口(110)/菜单(140)/详情(150)/大图(120)，否则提示看不见 */
+  z-index: 200;
   max-width: min(88vw, 520px);
   padding: 10px 18px;
   border-radius: 999px;
