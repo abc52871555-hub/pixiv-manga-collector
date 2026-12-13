@@ -21,9 +21,44 @@
     </div>
   </div>
   <div class="topbar-right">
-    <div class="account" id="account" data-state="offline">
-      <span class="account-label">账号</span>
-      <span class="account-name" id="accountName">未连接</span>
+    <div class="account-wrap" id="accountWrap">
+      <button class="account" id="account" type="button" data-state="offline"
+              aria-expanded="false" aria-controls="accountPop" title="账号与通行密钥（点一下展开）">
+        <span class="account-label">账号</span>
+        <span class="account-name" id="accountName">未连接</span>
+        <svg class="account-caret" viewBox="0 0 20 20" aria-hidden="true"><path d="m6 8 4 4 4-4"/></svg>
+      </button>
+      <div class="account-pop" id="accountPop" hidden>
+        <div class="account-pop-head">
+          <h2>通行密钥</h2>
+          <span class="hint" id="keySource">读取中</span>
+        </div>
+        <p class="field-note" id="accountPopHint">有密钥文件时启动会自动连接，通常不用手动点。</p>
+        <div class="field">
+          <label for="tokenInput">Refresh token</label>
+          <div class="input-row">
+            <input id="tokenInput" type="password" autocomplete="off" spellcheck="false" placeholder="填入 Pixiv refresh_token">
+            <button class="icon-btn" id="toggleToken" type="button" aria-label="显示或隐藏密钥" title="显示或隐藏">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.5 10S5.5 4.8 10 4.8 17.5 10 17.5 10 14.5 15.2 10 15.2 2.5 10 2.5 10Z"/><circle cx="10" cy="10" r="2.6"/></svg>
+            </button>
+          </div>
+        </div>
+        <div class="row-between">
+          <label class="check">
+            <input type="checkbox" id="rememberKey">
+            <span class="check-box" aria-hidden="true"></span>
+            <span>记住到本程序目录</span>
+          </label>
+          <button class="btn btn-primary" id="connectBtn" type="button">连接账号</button>
+        </div>
+        <div class="key-foot">
+          <p class="field-note" id="connectNote">密钥仅保存在本机，不会上传到任何第三方。</p>
+          <button class="btn btn-quiet btn-sm" id="extractKeyBtn" type="button">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="7" cy="10" r="3.5"/><path d="M10.5 10H17"/><path d="M14 10v2.5"/><path d="M16.5 10v2"/></svg>
+            提取通行密钥
+          </button>
+        </div>
+      </div>
     </div>
     <button class="btn btn-quiet" id="libraryBtn" type="button" title="查看已下载的图片">
       <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="4" width="6" height="7" rx="1"/><rect x="11" y="4" width="6" height="7" rx="1"/><rect x="3" y="13" width="6" height="3" rx="1"/><rect x="11" y="13" width="6" height="3" rx="1"/></svg>
@@ -50,37 +85,6 @@
 
 <main class="shell">
   <aside class="rail" aria-label="抓取设置">
-    <section class="block" aria-labelledby="keyTitle">
-      <div class="block-head">
-        <h2 id="keyTitle">通行密钥</h2>
-        <span class="hint" id="keySource">读取中</span>
-      </div>
-      <div class="field">
-        <label for="tokenInput">Refresh token</label>
-        <div class="input-row">
-          <input id="tokenInput" type="password" autocomplete="off" spellcheck="false" placeholder="填入 Pixiv refresh_token">
-          <button class="icon-btn" id="toggleToken" type="button" aria-label="显示或隐藏密钥" title="显示或隐藏">
-            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.5 10S5.5 4.8 10 4.8 17.5 10 17.5 10 14.5 15.2 10 15.2 2.5 10 2.5 10Z"/><circle cx="10" cy="10" r="2.6"/></svg>
-          </button>
-        </div>
-      </div>
-      <div class="row-between">
-        <label class="check">
-          <input type="checkbox" id="rememberKey">
-          <span class="check-box" aria-hidden="true"></span>
-          <span>记住到本程序目录</span>
-        </label>
-        <button class="btn btn-primary" id="connectBtn" type="button">连接账号</button>
-      </div>
-      <div class="key-foot">
-        <p class="field-note" id="connectNote">密钥仅保存在本机，不会上传到任何第三方。</p>
-        <button class="btn btn-quiet btn-sm" id="extractKeyBtn" type="button">
-          <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="7" cy="10" r="3.5"/><path d="M10.5 10H17"/><path d="M14 10v2.5"/><path d="M16.5 10v2"/></svg>
-          提取通行密钥
-        </button>
-      </div>
-    </section>
-
     <section class="block" aria-labelledby="dirTitle">
       <div class="block-head">
         <h2 id="dirTitle">抓取方向</h2>
@@ -386,7 +390,7 @@
     <div class="empty" id="emptyState">
       <p class="empty-kicker">采集流程</p>
       <ol class="empty-steps">
-        <li><span class="step-no">1</span><span>填写通行密钥并连接账号</span></li>
+        <li><span class="step-no">1</span><span>启动会自动连接账号（没连上看右上角「账号」）</span></li>
         <li><span class="step-no">2</span><span>选择方向：标签，或从作品 ID 提取画风</span></li>
         <li><span class="step-no">3</span><span>扫描后勾选作品，开始下载</span></li>
       </ol>

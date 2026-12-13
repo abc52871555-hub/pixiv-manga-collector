@@ -212,6 +212,63 @@ img { max-width: 100%; }
 .account[data-state="error"] { border-color: var(--accent); }
 .account[data-state="error"] .account-name { color: var(--accent); }
 
+/* 账号 = 按钮，点开才是通行密钥面板 */
+.account-wrap { position: relative; }
+
+.account {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+.account:hover { border-color: var(--paper-shade); }
+
+.account[aria-expanded="true"] { border-color: var(--accent); }
+
+.account-caret {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  align-self: center;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  color: var(--ink-faint);
+}
+
+.account[aria-expanded="true"] .account-caret { transform: rotate(180deg); }
+
+.account-pop {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 10px);
+  z-index: 90;
+  width: min(368px, calc(100vw - 32px));
+  padding: 16px 18px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--paper-bright);
+  box-shadow: var(--shadow-lift);
+}
+
+.account-pop[hidden] { display: none; }
+
+.account-pop-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 4px;
+}
+
+.account-pop-head h2 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.account-pop .field { margin: 10px 0; }
+.account-pop .row-between { margin-top: 4px; }
+
 /* ── 骨架 ───────────────────────────────────────────── */
 .shell {
   display: grid;

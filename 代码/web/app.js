@@ -17,6 +17,9 @@
 
   const els = {
     account: $('#account'),
+    accountWrap: $('#accountWrap'),
+    accountPop: $('#accountPop'),
+    accountPopHint: $('#accountPopHint'),
     accountName: $('#accountName'),
     keySource: $('#keySource'),
     tokenInput: $('#tokenInput'),
@@ -680,6 +683,9 @@
       els.connectNote.textContent = `已连接 ${state.user.name || ''}。密钥只留在本机内存中。`;
       els.connectNote.dataset.tone = 'ok';
       els.connectBtn.textContent = '重新连接';
+      if (els.accountPopHint) {
+        els.accountPopHint.textContent = '启动时已用保存的密钥自动连接，不用手动点连接；要换账号再点「重新连接」。';
+      }
       setScanState('账号已就绪，可以开始扫描。');
     } else {
       els.account.dataset.state = 'offline';
@@ -688,8 +694,38 @@
       els.connectNote.textContent = '密钥仅保存在本机，不会上传到任何第三方。';
       delete els.connectNote.dataset.tone;
       els.connectBtn.textContent = '连接账号';
+      if (els.accountPopHint) {
+        els.accountPopHint.textContent = '有密钥文件时启动会自动连接；没有的话在这里填 token，或点下面「提取通行密钥」。';
+      }
     }
     updateDownloadButton();
+  }
+
+  function setAccountPop(open) {
+    if (!els.accountPop || !els.account) return;
+    els.accountPop.hidden = !open;
+    els.account.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (open && els.connectNote && els.connectNote.dataset.tone === 'error') {
+      els.connectNote.scrollIntoView({ block: 'nearest' });
+    }
+  }
+
+  function bindAccountPop() {
+    if (!els.account || !els.accountPop) return;
+    els.account.addEventListener('click', (event) => {
+      event.stopPropagation();
+      setAccountPop(els.accountPop.hidden);
+    });
+    document.addEventListener('click', (event) => {
+      if (!els.accountPop || els.accountPop.hidden) return;
+      if (els.accountWrap && els.accountWrap.contains(event.target)) return;
+      setAccountPop(false);
+    });
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && els.accountPop && !els.accountPop.hidden) {
+        setAccountPop(false);
+      }
+    });
   }
 
   async function connect() {
@@ -714,6 +750,7 @@
       state.user = data.user || null;
       renderAccount();
       showToast(data.message || '连接成功');
+      setAccountPop(false);
     } catch (err) {
       state.connected = false;
       state.user = null;
@@ -5013,8 +5050,7 @@
     els.stopAllBtn.hidden = !busy;
   }
 
-  function bindStopAll() {
-    if (!els.stopAllBtn) return;
+  function bindStopAll() {    if (!els.stopAllBtn) return;
     els.stopAllBtn.addEventListener('click', stopAllTasks);
     updateStopAllVisibility();
   }
@@ -6108,6 +6144,7 @@
     bindTabs();
     bindIdAction();
     bindStopAll();
+    bindAccountPop();
     bindBrowseViewer();
     bindBrowseWindow();
     bindInputFolder();
@@ -6288,7 +6325,9 @@
         els.rememberKey.checked = false;
         // 后端不再把 refresh_token 下发给页面；密钥文件里的内容由后端在连接时自己读取
         if (!els.tokenInput.value) {
-          els.tokenInput.placeholder = '密钥文件已就绪，留空直接点连接即可';
+          els.tokenInput.placeholder = cfg.user
+            ? '已用保存的密钥自动连接，无需填写'
+            : '密钥文件已就绪，留空直接点连接即可';
         }
       } else {
         els.keySource.textContent = '未找到密钥文件';
