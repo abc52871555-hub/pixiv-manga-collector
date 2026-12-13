@@ -1290,3 +1290,158 @@ body.font-kuaile :not(svg):not(path):not(code):not(pre):not(kbd) {
   color: var(--ink-faint);
   letter-spacing: .02em;
 }
+
+/* 字体选择：自定义下拉（不再用原生 select） */
+.font-picker { position: relative; }
+
+.font-select {
+  font: inherit;
+  color: var(--ink-soft);
+  cursor: pointer;
+}
+
+.font-select[aria-expanded="true"] {
+  border-color: var(--accent);
+  color: var(--ink);
+}
+
+.font-caret {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  color: var(--ink-faint);
+}
+
+.font-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 95;
+  display: flex;
+  flex-direction: column;
+  min-width: 148px;
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--paper-bright);
+  box-shadow: var(--shadow-lift);
+}
+
+.font-menu[hidden] { display: none; }
+
+.font-menu button {
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-soft);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.font-menu button:hover { background: var(--paper-deep); color: var(--ink); }
+.font-menu button.is-active { color: var(--accent); font-weight: 600; }
+
+/* 抓取结果里的「第一页残留」标记 */
+.residue-badge {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  z-index: 2;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: rgba(233, 150, 178, .95);
+  color: #4a2a35;
+  font-size: 10.5px;
+}
+
+.card.has-residue {
+  border-color: rgba(233, 150, 178, .7);
+  box-shadow: 0 0 0 2px rgba(233, 150, 178, .35);
+}
+
+/* AI 扫描前的确认弹窗 */
+.scan-confirm { width: 720px; }
+
+.scan-confirm-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
+  gap: 10px;
+  max-height: 46vh;
+  overflow-y: auto;
+  margin: 12px 0;
+}
+
+.scan-confirm-item {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper-bright);
+}
+
+.scan-confirm-item img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 3 / 4;
+  object-fit: cover;
+  background: var(--paper-deep);
+}
+
+.scan-confirm-item p {
+  margin: 6px 8px;
+  overflow: hidden;
+  color: var(--ink-soft);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 下载进度条：压缩成底部细条，别挡结果 */
+.dock {
+  grid-template-columns: minmax(110px, 168px) minmax(0, 1fr);
+  grid-template-areas:
+    "speed progress"
+    "actions actions"
+    "foot foot";
+  gap: 6px 18px;
+  bottom: 10px;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+}
+
+.dock .speed-value { font-size: clamp(20px, 2vw, 26px); }
+
+.dock .speed-sub {
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin-top: 3px;
+  font-size: 10px;
+}
+
+.dock .spark-wrap { display: none; }
+
+.dock .dock-actions {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.dock .dock-actions .btn {
+  padding: 6px 12px;
+  font-size: 12.5px;
+}
+
+.dock .dock-foot {
+  padding-top: 4px;
+  border-top: 1px solid var(--line);
+}
+
+.dock .current { font-size: 11px; }
+
+/* 下载条不再吸底遮挡，放到结果流最下面 */
+.dock { position: static; bottom: auto; }

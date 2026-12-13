@@ -36,8 +36,8 @@ class UiAssetsTest(unittest.TestCase):
             self.assertRegex(self.html, pattern, f"{slider_id} 的 min 应为 0")
 
     def test_font_selector(self):
-        self.assertIn('id="uiFont"', self.html)
-        self.assertIn('value="kuaile"', self.html)
+        self.assertIn('id="fontMenu"', self.html)
+        self.assertIn('data-font="kuaile"', self.html)
         self.assertIn("font-kuaile", self.js)
         self.assertIn("ZCOOL KuaiLe", self.css)
 
@@ -73,6 +73,23 @@ class UiAssetsTest(unittest.TestCase):
             self.assertIn(f'data-r18="{mode}"', self.html)
         self.assertIn("setBrowseR18", self.js)
         self.assertIn("pixiv-browse-r18", self.js)
+
+    def test_custom_font_menu(self):
+        # 不再使用原生 select
+        self.assertNotIn('id="uiFont"', self.html)
+        self.assertIn('id="fontBtn"', self.html)
+        self.assertIn('id="fontMenu"', self.html)
+        self.assertIn('data-font="kuaile"', self.html)
+
+    def test_new_result_tools(self):
+        self.assertIn('id="mainScanBtn"', self.html)
+        self.assertIn('id="refreshResultsBtn"', self.html)
+        self.assertIn('id="scanConfirm"', self.html)
+        self.assertIn('id="browseBlockedBtn"', self.html)
+        self.assertIn("pixiv-blocked-authors", self.js)
+        self.assertIn("maybeAutoLoadSimilar", self.js)
+        self.assertIn("prepareAiScan", self.js)
+        self.assertIn("dropBlockedAuthors", self.js)
 
 
 if __name__ == "__main__":

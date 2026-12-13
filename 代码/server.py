@@ -4433,7 +4433,8 @@ class ScanJob:
         markers = set()
         fields = {}
         evidence = ""
-        for name in files:
+        # AI 元数据扫描只扫每个作品的第一页（用户要求，速度也快很多）
+        for name in files[:1]:
             path = os.path.join(work_dir, name)
             if _inspect_image is None:
                 result = {"ok": False, "error": "metadata_inspect.py 未加载", "format": "unknown",

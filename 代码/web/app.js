@@ -32,7 +32,9 @@
     glassBlurVal: $('#glassBlurVal'),
     maskBlur: $('#maskBlur'),
     maskBlurVal: $('#maskBlurVal'),
-    uiFont: $('#uiFont'),
+    fontBtn: $('#fontBtn'),
+    fontMenu: $('#fontMenu'),
+    fontLabel: $('#fontLabel'),
     cardAlpha: $('#cardAlpha'),
     cardAlphaVal: $('#cardAlphaVal'),
     btnAlpha: $('#btnAlpha'),
@@ -147,6 +149,9 @@
     excludeR18G: $('#excludeR18G'),
     browseScanBtn: $('#browseScanBtn'),
     browseClearScan: $('#browseClearScan'),
+    browseBlockedBtn: $('#browseBlockedBtn'),
+    mainScanBtn: $('#mainScanBtn'),
+    refreshResultsBtn: $('#refreshResultsBtn'),
     browseScanStatus: $('#browseScanStatus'),
     browseTopBtn: $('#browseTopBtn'),
     browseSentinel: $('#browseSentinel'),
@@ -246,6 +251,12 @@
     scanPanel: $('#scanPanel'),
     scanPanelSummary: $('#scanPanelSummary'),
     scanBackBtn: $('#scanBackBtn'),
+    scanConfirm: $('#scanConfirm'),
+    scanConfirmGrid: $('#scanConfirmGrid'),
+    scanConfirmSummary: $('#scanConfirmSummary'),
+    scanConfirmStart: $('#scanConfirmStart'),
+    scanConfirmCancel: $('#scanConfirmCancel'),
+    scanConfirmClose: $('#scanConfirmClose'),
     scanBarFill: $('#scanBarFill'),
     scanProgressText: $('#scanProgressText'),
     scanSpeedText: $('#scanSpeedText'),
@@ -366,6 +377,10 @@
     sparkPoints: [],
     toastTimer: null,
     saved: [],
+    blockedAuthorIds: new Set(),
+    blockedAuthorNames: new Map(),
+    mainVerdicts: new Map(),
+    mainScanning: false,
     ui: { blur: 0, glassBlur: 0, maskBlur: 0, cardAlpha: 1, btnAlpha: 1, font: 'default', hasBg: false, bgUrl: '' },
     resultSummaryText: '还没有结果',
     extractSession: null,
@@ -407,6 +422,8 @@
       lastHitKey: '',
       expanded: new Set(),
       hitDetails: new Map(),
+      pendingConfig: null,
+      pendingItems: [],
     },
   };
 
@@ -896,7 +913,13 @@
     if (els.glassBlurVal) els.glassBlurVal.textContent = String(ui.glassBlur || 0);
     if (els.maskBlur) els.maskBlur.value = String(ui.maskBlur || 0);
     if (els.maskBlurVal) els.maskBlurVal.textContent = String(ui.maskBlur || 0);
-    if (els.uiFont) els.uiFont.value = ui.font || 'default';
+    const fontName = ui.font === 'kuaile' ? '可爱体' : '默认字体';
+    if (els.fontLabel) els.fontLabel.textContent = fontName;
+    if (els.fontMenu) {
+      els.fontMenu.querySelectorAll('button').forEach((btn) => {
+        btn.classList.toggle('is-active', btn.dataset.font === (ui.font || 'default'));
+      });
+    }
     const cardPct = Math.round(ui.cardAlpha * 100);
     const btnPct = Math.round(ui.btnAlpha * 100);
     if (els.cardAlpha) els.cardAlpha.value = String(cardPct);
@@ -1074,11 +1097,30 @@
         saveUiAppearance();
       });
     }
-    if (els.uiFont) {
-      els.uiFont.addEventListener('change', () => {
-        state.ui.font = els.uiFont.value || 'default';
-        applyUiAppearance();
-        saveUiAppearance();
+    if (els.fontBtn && els.fontMenu) {
+      const setFontMenu = (open) => {
+        els.fontMenu.hidden = !open;
+        els.fontBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+      };
+      els.fontBtn.addEventListener('click', (event) => {
+        event.stopPropagation();
+        setFontMenu(els.fontMenu.hidden);
+      });
+      document.addEventListener('click', (event) => {
+        if (els.fontMenu.hidden) return;
+        if (event.target && event.target.closest && event.target.closest('#fontWrap')) return;
+        setFontMenu(false);
+      });
+      document.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape' && !els.fontMenu.hidden) setFontMenu(false);
+      });
+      els.fontMenu.querySelectorAll('button').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.ui.font = btn.dataset.font || 'default';
+          applyUiAppearance();
+          saveUiAppearance();
+          setFontMenu(false);
+        });
       });
     }
     if (els.cardAlpha) {
@@ -3159,6 +3201,21 @@
   }
 
   function bindTagInput() {
+    // 从逛逛复制来的一串标签（空格 / 逗号 / 顿号 / 换行分隔）一次拆成多个
+    els.tagInput.addEventListener('paste', (event) => {
+      const clipboard = event.clipboardData || window.clipboardData;
+      const text = clipboard ? clipboard.getData('text') : '';
+      if (!text) return;
+      const parts = text.split(/[\s,，、;；\n\r]+/).map((part) => part.trim()).filter(Boolean);
+      if (parts.length <= 1) return;
+      event.preventDefault();
+      const added = addTags(parts);
+      els.tagInput.value = '';
+      if (added) {
+        els.tagInput.focus();
+        showToast(`已从粘贴内容拆出 ${parts.length} 个标签`);
+      }
+    });
     els.tagInput.addEventListener('keydown', (ev) => {
       if (ev.key === 'Enter' || ev.key === ',' || ev.key === '，') {
         ev.preventDefault();
@@ -3722,7 +3779,7 @@
   function appendItems(incoming, summaryLabel) {
     state.itemsMode = state.mode;
     const existing = new Set(state.items.map((item) => item.id));
-    const fresh = incoming.filter((item) => !existing.has(item.id));
+    const fresh = dropBlockedAuthors(incoming).filter((item) => !existing.has(item.id));
     state.items = state.items.concat(fresh);
     fresh.forEach((item) => state.picked.set(item.id, true));
     renderGrid();
@@ -3783,6 +3840,14 @@
     }
   }
 
+  function maybeAutoLoadSimilar() {
+    if (state.mode !== 'similar' || state.itemsMode !== 'similar' || !state.items.length) return;
+    if (state.scanning || state.nextBusy || state.relatedBusy || state.scan.view || state.jobId) return;
+    if (state.relatedExhausted) return;
+    const gap = document.documentElement.scrollHeight - (window.innerHeight + window.scrollY);
+    if (gap < 700) nextSimilarBatch();
+  }
+
   async function nextBatch() {
     if (state.mode === 'tag' || state.mode === 'user') {
       return nextTagBatch();
@@ -3804,7 +3869,7 @@
 
   function applyRelatedBatch(data, append) {
     state.itemsMode = state.mode;
-    const incoming = Array.isArray(data.items) ? data.items : [];
+    const incoming = dropBlockedAuthors(Array.isArray(data.items) ? data.items : []);
     state.relatedSession = data.session_id || state.relatedSession;
     state.relatedBatchNo = Number(data.batch) || (state.relatedBatchNo + 1);
     state.relatedExhausted = Boolean(data.exhausted);
@@ -3926,6 +3991,7 @@
   }
 
   function applyPreview(items, data) {
+    items = dropBlockedAuthors(items);
     state.items = items;
     state.itemsMode = state.mode;
     state.picked = new Map();
@@ -4266,6 +4332,90 @@
     }, 120);
   }
 
+  const BLOCKED_AUTHORS_KEY = 'pixiv-blocked-authors';
+
+  function loadBlockedAuthors() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(BLOCKED_AUTHORS_KEY) || '[]');
+      if (Array.isArray(raw)) {
+        raw.forEach((entry) => {
+          const id = Number(entry && entry.id);
+          if (!id) return;
+          state.blockedAuthorIds.add(id);
+          state.blockedAuthorNames.set(id, String((entry && entry.name) || ''));
+        });
+      }
+    } catch { /* 坏数据忽略 */ }
+    updateBlockedAuthorsUi();
+  }
+
+  function persistBlockedAuthors() {
+    try {
+      const list = Array.from(state.blockedAuthorIds).map((id) => ({
+        id,
+        name: state.blockedAuthorNames.get(id) || '',
+      }));
+      localStorage.setItem(BLOCKED_AUTHORS_KEY, JSON.stringify(list));
+    } catch { /* 隐私模式忽略 */ }
+    updateBlockedAuthorsUi();
+  }
+
+  function isAuthorBlocked(id) {
+    const key = Number(id);
+    return Boolean(key) && state.blockedAuthorIds.has(key);
+  }
+
+  function dropBlockedAuthors(items) {
+    const list = Array.isArray(items) ? items : [];
+    if (!state.blockedAuthorIds.size) return list;
+    return list.filter((item) => !isAuthorBlocked(item.author && (item.author.id || item.author.user_id)));
+  }
+
+  function toggleBlockAuthor(author) {
+    const id = Number(author && (author.id || author.user_id));
+    if (!id) {
+      showToast('这个作品没有作者信息', 'error');
+      return;
+    }
+    const name = (author && author.name) || `作者 ${id}`;
+    if (state.blockedAuthorIds.has(id)) {
+      state.blockedAuthorIds.delete(id);
+      state.blockedAuthorNames.delete(id);
+      showToast(`已取消拉黑：${name}`);
+    } else {
+      state.blockedAuthorIds.add(id);
+      state.blockedAuthorNames.set(id, name);
+      showToast(`已拉黑作者：${name}，他的作品不再显示`);
+    }
+    persistBlockedAuthors();
+    // 已经拉进结果的卡片立刻取消勾选，避免混进下载
+    state.items.forEach((item) => {
+      if (isAuthorBlocked(item.author && item.author.id)) state.picked.set(item.id, false);
+    });
+    syncSelectAll();
+    renderBrowseFeed();
+    renderGrid();
+  }
+
+  function clearBlockedAuthors() {
+    if (!state.blockedAuthorIds.size) return;
+    const count = state.blockedAuthorIds.size;
+    if (!window.confirm(`清空拉黑名单（${count} 位作者）？清空后他们的作品会重新显示。`)) return;
+    state.blockedAuthorIds.clear();
+    state.blockedAuthorNames.clear();
+    persistBlockedAuthors();
+    renderBrowseFeed();
+    renderGrid();
+    showToast('拉黑名单已清空');
+  }
+
+  function updateBlockedAuthorsUi() {
+    if (!els.browseBlockedBtn) return;
+    const count = state.blockedAuthorIds.size;
+    els.browseBlockedBtn.hidden = count === 0;
+    els.browseBlockedBtn.textContent = `已拉黑 ${count} 位作者`;
+  }
+
   function browseBaseItems() {
     const browse = browseState();
     let base = browse.onlyNew
@@ -4274,6 +4424,7 @@
     if (browse.onlyAi) {
       base = base.filter((item) => item.is_ai);
     }
+    base = dropBlockedAuthors(base);
     return base;
   }
 
@@ -4718,6 +4869,12 @@
       { label: '收藏到 P 站（公开）', run: () => browseBookmark(item, 'public'), accent: true },
       { label: '收藏（私密）', run: () => browseBookmark(item, 'private') },
       { label: '关注该作者', run: () => browseFollow(item.author) },
+      {
+        label: isAuthorBlocked(item.author && item.author.id)
+          ? '取消拉黑该作者'
+          : '拉黑该作者（不再显示他的作品）',
+        run: () => toggleBlockAuthor(item.author),
+      },
       { sep: true },
       { label: '复制标签', run: () => browseCopyTags(item) },
       { label: '复制作品链接', run: () => browseCopyText(`https://www.pixiv.net/artworks/${item.id}`, '作品链接已复制') },
@@ -5148,6 +5305,9 @@
       });
     }
     els.browseScanBtn.addEventListener('click', scanBrowseItems);
+    if (els.browseBlockedBtn) {
+      els.browseBlockedBtn.addEventListener('click', clearBlockedAuthors);
+    }
     if (els.browseR18) {
       els.browseR18.querySelectorAll('button').forEach((btn) => {
         btn.addEventListener('click', () => setBrowseR18(btn.dataset.r18));
@@ -5520,11 +5680,89 @@
     updateStopAllVisibility();
   }
 
+  async function scanMainItems() {
+    if (state.mainScanning) return;
+    if (!state.items.length) {
+      showToast('先扫描出作品，再检查残留');
+      return;
+    }
+    if (!state.connected) {
+      showToast('请先连接账号再扫描', 'error');
+      return;
+    }
+    const targets = state.items.filter((item) => !state.mainVerdicts.has(item.id));
+    if (!targets.length) {
+      showToast('这些作品都扫过了');
+      return;
+    }
+    state.mainScanning = true;
+    if (els.mainScanBtn) {
+      els.mainScanBtn.disabled = true;
+      els.mainScanBtn.textContent = `扫描中 0/${targets.length}`;
+    }
+    let scanned = 0;
+    let failed = 0;
+    try {
+      for (let i = 0; i < targets.length; i += 8) {
+        const chunk = targets.slice(i, i + 8);
+        const data = await api('/api/browse/scan', {
+          method: 'POST',
+          body: { ids: chunk.map((item) => item.id) },
+        });
+        const results = data.results || {};
+        Object.keys(results).forEach((key) => {
+          state.mainVerdicts.set(Number(key), results[key]);
+          if (!results[key].ok) failed += 1;
+        });
+        scanned += chunk.length;
+        if (els.mainScanBtn) els.mainScanBtn.textContent = `扫描中 ${Math.min(scanned, targets.length)}/${targets.length}`;
+        renderGrid();
+      }
+      const hits = state.items.filter((item) => {
+        const v = state.mainVerdicts.get(item.id);
+        return v && v.ok && v.ai;
+      }).length;
+      const summary = `第一页扫描完成：${hits} 个有数据残留${failed ? `，${failed} 个没扫成` : ''}`;
+      setScanState(summary, hits ? 'ok' : '');
+      showToast(summary);
+    } catch (err) {
+      showToast(`扫描失败：${err.message}`, 'error');
+    } finally {
+      state.mainScanning = false;
+      if (els.mainScanBtn) {
+        els.mainScanBtn.disabled = false;
+        els.mainScanBtn.textContent = '扫描第一页残留';
+      }
+    }
+  }
+
+  function refreshResults() {
+    if (state.scanning || state.scan.view || state.jobId) return;
+    state.items = [];
+    state.picked = new Map();
+    state.tagCursor = '';
+    state.relatedSession = null;
+    state.relatedExhausted = false;
+    state.relatedBatchNo = 0;
+    state.mainVerdicts.clear();
+    renderGrid();
+    updateNextButton();
+    if (state.mode === 'related') {
+      startRelatedCrawl();
+      return;
+    }
+    scan();
+  }
+
   function renderGrid() {
     els.grid.textContent = '';
     const frag = document.createDocumentFragment();
-    state.items.forEach((item) => frag.appendChild(buildCard(item)));
+    state.items.forEach((item) => {
+      if (isAuthorBlocked(item.author && item.author.id)) return;
+      frag.appendChild(buildCard(item));
+    });
     els.grid.appendChild(frag);
+    updateDownloadButton();
   }
 
   function buildCard(item) {
@@ -5581,6 +5819,15 @@
       const badge = document.createElement('span');
       badge.className = 'r18-badge';
       badge.textContent = 'R-18';
+      thumbWrap.appendChild(badge);
+    }
+    const verdict = state.mainVerdicts.get(item.id);
+    if (verdict && verdict.ok && verdict.ai) {
+      card.classList.add('has-residue');
+      const badge = document.createElement('span');
+      badge.className = 'residue-badge';
+      badge.textContent = '有数据残留';
+      badge.title = verdict.evidence || '检测到生成参数残留';
       thumbWrap.appendChild(badge);
     }
     const score = document.createElement('span');
@@ -6061,7 +6308,88 @@
     els.scanBackBtn.hidden = true;
   }
 
-  async function startAiScan() {
+  function closeScanConfirm() {
+    if (els.scanConfirm && els.scanConfirm.open) els.scanConfirm.close();
+    state.scan.pendingConfig = null;
+    state.scan.pendingItems = [];
+  }
+
+  function renderScanConfirm(items) {
+    if (!els.scanConfirmGrid) return;
+    els.scanConfirmGrid.textContent = '';
+    items.slice(0, 30).forEach((item) => {
+      const card = document.createElement('div');
+      card.className = 'scan-confirm-item';
+      if (item.thumb_url) {
+        const img = document.createElement('img');
+        img.loading = 'lazy';
+        img.alt = '';
+        img.src = item.thumb_url;
+        card.appendChild(img);
+      }
+      const label = document.createElement('p');
+      label.textContent = item.title || `作品 ${item.id}`;
+      label.title = `${item.title || ''}${item.author && item.author.name ? ` · ${item.author.name}` : ''}`;
+      card.appendChild(label);
+      els.scanConfirmGrid.appendChild(card);
+    });
+    if (els.scanConfirmSummary) {
+      els.scanConfirmSummary.textContent = `将扫描 ${items.length} 个作品（每个只扫第一页）`;
+    }
+  }
+
+  async function prepareAiScan() {
+    if (state.scan.starting) return;
+    if (!state.connected) {
+      els.aiScanToggle.checked = false;
+      setScanStatus('请先连接账号', 'error');
+      showToast('请先连接账号再开启 AI 扫描', 'error');
+      return;
+    }
+    if (state.mode === 'tag' && !state.tags.length) {
+      els.aiScanToggle.checked = false;
+      setScanStatus('请先添加标签', 'error');
+      showToast('请先添加至少一个标签', 'error');
+      els.tagInput.focus();
+      return;
+    }
+    if ((state.mode === 'similar' || state.mode === 'related') && !state.ids.length) {
+      els.aiScanToggle.checked = false;
+      setScanStatus('请先填写种子作品 ID', 'error');
+      showToast('请先填写至少一个作品 ID', 'error');
+      els.idInput.focus();
+      return;
+    }
+    state.scan.starting = true;
+    setScanStatus('正在准备要扫描的作品…');
+    els.aiScanToggle.checked = true;
+    try {
+      const config = scanConfigPayload();
+      const payload = currentPreviewPayload();
+      payload.limit = Number(config.batch_size) || 10;
+      const data = await api('/api/preview', { method: 'POST', body: payload });
+      const items = dropBlockedAuthors(Array.isArray(data.items) ? data.items : []);
+      if (!items.length) {
+        els.aiScanToggle.checked = false;
+        setScanStatus('当前方向/筛选没有可扫描的作品', 'error');
+        showToast('当前方向/筛选没有可扫描的作品', 'error');
+        return;
+      }
+      state.scan.pendingConfig = config;
+      state.scan.pendingItems = items;
+      renderScanConfirm(items);
+      if (els.scanConfirm) els.scanConfirm.showModal();
+      setScanStatus(`待确认：将扫描 ${items.length} 个作品`);
+    } catch (err) {
+      els.aiScanToggle.checked = false;
+      setScanStatus(err.message, 'error');
+      showToast(err.message, 'error');
+    } finally {
+      state.scan.starting = false;
+    }
+  }
+
+  async function startAiScan(configOverride) {
     if (state.scan.starting) return;
     if (!state.connected) {
       els.aiScanToggle.checked = false;
@@ -6086,7 +6414,10 @@
     state.scan.starting = true;
     setScanStatus('正在启动…');
     try {
-      const data = await api('/api/scan/start', { method: 'POST', body: scanConfigPayload() });
+      const data = await api('/api/scan/start', {
+        method: 'POST',
+        body: configOverride || scanConfigPayload(),
+      });
       state.scan.id = data.scan_id;
       state.scan.snapshot = null;
       state.scan.view = true;
@@ -6604,6 +6935,7 @@
 
   async function init() {
     loadSettings();
+    loadBlockedAuthors();
     loadUiAppearance();
     loadSavedInputs();
     loadSavedSearches();
@@ -6748,7 +7080,7 @@
     els.aiScanToggle.addEventListener('change', () => {
       if (els.aiScanToggle.checked) {
         if (state.scan.id || isScanRunning()) return;
-        startAiScan();
+        prepareAiScan();
       } else if (state.scan.id) {
         stopAiScan();
       } else {
@@ -6759,12 +7091,35 @@
       els.aiScanToggle.checked = false;
       stopAiScan();
     });
+    const cancelScanConfirm = () => {
+      closeScanConfirm();
+      els.aiScanToggle.checked = false;
+      setScanStatus('未开启');
+    };
+    if (els.scanConfirmCancel) els.scanConfirmCancel.addEventListener('click', cancelScanConfirm);
+    if (els.scanConfirmClose) els.scanConfirmClose.addEventListener('click', cancelScanConfirm);
+    if (els.scanConfirm) {
+      els.scanConfirm.addEventListener('cancel', (event) => {
+        event.preventDefault();
+        cancelScanConfirm();
+      });
+    }
+    if (els.scanConfirmStart) {
+      els.scanConfirmStart.addEventListener('click', () => {
+        const config = state.scan.pendingConfig;
+        closeScanConfirm();
+        if (config) startAiScan(config);
+      });
+    }
     els.scanBackBtn.addEventListener('click', () => {
       state.scan.view = false;
       applyWorkspaceView();
     });
     els.openScanFolderBtn.addEventListener('click', openScanRoot);
     els.saveSearchBtn.addEventListener('click', saveCurrentSearch);
+    if (els.refreshResultsBtn) els.refreshResultsBtn.addEventListener('click', refreshResults);
+    if (els.mainScanBtn) els.mainScanBtn.addEventListener('click', scanMainItems);
+    window.addEventListener('scroll', maybeAutoLoadSimilar, { passive: true });
     els.downloadBtn.addEventListener('click', startDownload);
     els.cancelBtn.addEventListener('click', cancelJob);
     els.retryFailedBtn.addEventListener('click', retryFailedDownloads);
