@@ -2356,3 +2356,81 @@ input[type="range"] {
 }
 
 .ws-ai-filter { white-space: nowrap; }
+
+/* 底部下载面板整体收起：进度/停止都在结果区顶部 */
+.dock { display: none !important; }
+
+/* 左栏固定：下滑结果时操作栏不跟着走，栏内自己滚 */
+.rail {
+  position: sticky;
+  top: 0;
+  max-height: 100vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 4px;
+  scrollbar-width: thin;
+}
+
+.page-mode { gap: 6px; }
+.page-mode select,
+.page-size-select {
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper-bright);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+}
+
+.grid-pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 0 2px;
+  flex-wrap: wrap;
+}
+
+.grid-pager[hidden] { display: none; }
+
+.grid-pager button {
+  min-width: 30px;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-soft);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.grid-pager button:hover:not(:disabled) {
+  background: var(--paper-deep);
+  color: var(--ink);
+}
+
+.grid-pager button.is-current {
+  background: var(--paper-deep);
+  border-color: var(--line-strong);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.grid-pager button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.grid-pager .pager-gap {
+  color: var(--ink-faint);
+  padding: 0 2px;
+  font-size: 12px;
+}
+
+/* 翻页条单独占一行，居中；下拉不要撑满 */
+.grid-pager { flex-basis: 100%; width: 100%; order: 20; }
+.page-size-select,
+.page-mode select { width: auto; min-width: 96px; }

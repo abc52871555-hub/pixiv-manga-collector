@@ -365,6 +365,8 @@
           <span class="top-progress-track"><i id="topProgressFill"></i></span>
         </div>
         <button class="btn btn-primary btn-sm" id="downloadTopBtn" type="button" disabled>下载所选</button>
+        <button class="btn btn-outline btn-sm" id="topCancelBtn" type="button" hidden>停止下载</button>
+        <button class="btn btn-outline btn-sm" id="topRetryBtn" type="button" hidden>重试失败</button>
         <button class="btn btn-primary btn-sm" id="scanBtn" type="button">
           <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="9" cy="9" r="5.5"/><path d="m13.2 13.2 3.6 3.6"/></svg>
           扫描匹配作品
@@ -382,12 +384,26 @@
           <span>只看 AI 标签</span>
         </label>
         <button class="btn btn-outline btn-sm" id="mainScanBtn" type="button" aria-pressed="false" title="只扫描带 AI 标记的作品：逐个检查第一页的 AI 数据；开启后新加载的结果会自动继续">扫描 AI 数据</button>
+        <label class="field-inline page-mode" title="滚动加载：滑到底自动加载；翻页：每页固定数量，用页码切换">
+          <span>加载</span>
+          <select id="pageModeSelect">
+            <option value="scroll">滚动</option>
+            <option value="page">翻页</option>
+          </select>
+        </label>
+        <select id="pageSizeSelect" class="page-size-select" title="每页作品数" hidden>
+          <option value="10">每页 10 个</option>
+          <option value="20" selected>每页 20 个</option>
+          <option value="30">每页 30 个</option>
+          <option value="50">每页 50 个</option>
+        </select>
         <button class="btn btn-quiet btn-sm" id="refreshResultsBtn" type="button" title="重新拉取当前方向的结果">刷新</button>
         <button class="btn btn-outline btn-sm" id="saveSearchBtn" type="button" disabled>
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 3.5h8v13l-4-3-4 3Z"/></svg>
           保存这次搜索
         </button>
       </div>
+      <nav class="grid-pager" id="gridPager" aria-label="结果翻页" hidden></nav>
     </div>
 
     <div class="saved-row" id="savedRow" hidden>

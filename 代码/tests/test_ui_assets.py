@@ -23,6 +23,7 @@ class UiAssetsTest(unittest.TestCase):
     def setUpClass(cls):
         cls.html = read("index.html")
         cls.css = read("library.css")
+        cls.style_css = read("style.css")
         cls.js = read("app.js")
 
     def test_five_sliders_exist(self):
@@ -137,6 +138,15 @@ class UiAssetsTest(unittest.TestCase):
         self.assertNotIn('id="topProgress" hidden', self.html)
         self.assertNotIn('id="downloadBtn"', self.html)
         self.assertEqual(self.html.count('id="onlyAiToggle"'), 1)
+
+    def test_page_mode(self):
+        self.assertIn('id="pageModeSelect"', self.html)
+        self.assertIn('id="pageSizeSelect"', self.html)
+        self.assertIn('id="gridPager"', self.html)
+        self.assertIn('id="topCancelBtn"', self.html)
+        self.assertIn('id="topRetryBtn"', self.html)
+        self.assertIn('.dock { display: none', self.style_css)
+        self.assertIn('renderGridPager', self.js)
 
     def test_main_scan_is_ai_only(self):
         self.assertIn('id="mainScanBtn"', self.html)

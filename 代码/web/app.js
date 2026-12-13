@@ -311,6 +311,11 @@
     retryFailedBtn: $('#retryFailedBtn'),
     emptyState: $('#emptyState'),
     filterEmpty: $('#filterEmpty'),
+    gridPager: $('#gridPager'),
+    pageModeSelect: $('#pageModeSelect'),
+    pageSizeSelect: $('#pageSizeSelect'),
+    topCancelBtn: $('#topCancelBtn'),
+    topRetryBtn: $('#topRetryBtn'),
     grid: $('#grid'),
     dock: $('#dock'),
     speedValue: $('#speedValue'),
@@ -402,6 +407,9 @@
     presetLimit: 3,
     onlyAi: false,
     topProgressTimer: null,
+    pageMode: 'scroll',
+    pageSize: 20,
+    gridPage: 1,
     ui: { blur: 0, glassBlur: 0, maskBlur: 0, cardAlpha: 1, btnAlpha: 1, font: 'default', hasBg: false, bgUrl: '' },
     resultSummaryText: '还没有结果',
     extractSession: null,
@@ -494,6 +502,15 @@
     if (els.onlyAiToggle) els.onlyAiToggle.checked = state.onlyAi;
     state.mainScanAuto = saved.mainScanAuto === true;
     updateMainScanLabel();
+    state.pageMode = saved.pageMode === 'page' ? 'page' : 'scroll';
+    const sizes = [10, 20, 30, 50];
+    state.pageSize = sizes.includes(Number(saved.pageSize)) ? Number(saved.pageSize) : 20;
+    if (els.pageModeSelect) els.pageModeSelect.value = state.pageMode;
+    if (els.pageSizeSelect) {
+      els.pageSizeSelect.value = String(state.pageSize);
+      els.pageSizeSelect.hidden = state.pageMode !== 'page';
+    }
+    state.gridPage = 1;
     if (WORK_TYPES.has(saved.workType)) {
       const radio = document.querySelector(`input[name="workType"][value="${saved.workType}"]`);
       if (radio) radio.checked = true;
@@ -541,6 +558,8 @@
         skipExisting: els.skipExisting.checked,
         onlyAi: Boolean(els.onlyAiToggle && els.onlyAiToggle.checked),
         mainScanAuto: Boolean(state.mainScanAuto),
+        pageMode: state.pageMode,
+        pageSize: state.pageSize,
         tags: state.tags,
         mode: state.mode,
         relatedBatch: els.relatedBatch.value,
@@ -3959,9 +3978,9 @@
       ...blockedAuthorPayload(),
       work_type: getWorkType(),
       sort: els.sortSelect.value,
-      limit: Number(els.limitSelect.value),
+      limit: state.pageMode === 'page' ? state.pageSize : Number(els.limitSelect.value),
       min_bookmarks: Math.max(0, Number(els.bookmarkInput.value) || 0),
-      pages: isUser ? 2 : 5,
+      pages: state.pageMode === 'page' ? 1 : (isUser ? 2 : 5),
       seed_tag_limit: Number(els.seedTagLimit.value),
       include_related: els.includeRelated.checked,
       skip_existing: els.skipExisting.checked,
@@ -4038,7 +4057,7 @@
     const exhausted = (isTag || isUser) ? !state.tagCursor : state.relatedExhausted;
     [els.relatedNextBtn, els.relatedNextTop].forEach((button) => {
       if (!button) return;
-      button.hidden = !canNext;
+      button.hidden = !canNext || state.pageMode === 'page';
       button.disabled = Boolean(state.nextBusy || state.relatedBusy || exhausted);
     });
     if (els.relatedNextBtn) {
@@ -4124,6 +4143,7 @@
   }
 
   function maybeAutoLoadMore() {
+    if (state.pageMode === 'page') return;
     if (!state.items.length || !state.itemsMode) return;
     if (state.scanning || state.nextBusy || state.relatedBusy || state.scan.view || state.jobId) return;
     if (state.relatedExhausted) return;
@@ -4148,7 +4168,9 @@
       ...blockedAuthorPayload(),
       work_type: getWorkType(),
       min_bookmarks: Math.max(0, Number(els.bookmarkInput.value) || 0),
-      batch_size: Number(els.relatedBatch.value) || 20,
+      batch_size: state.pageMode === 'page'
+        ? state.pageSize
+        : (Number(els.relatedBatch.value) || 20),
       skip_existing: els.skipExisting.checked,
     };
   }
@@ -4161,6 +4183,7 @@
     state.relatedExhausted = Boolean(data.exhausted);
     if (!append) {
       state.items = incoming;
+      state.gridPage = 1;
       state.picked = new Map();
       incoming.forEach((item) => state.picked.set(item.id, true));
     } else {
@@ -4245,7 +4268,9 @@
         method: 'POST',
         body: {
           session_id: state.relatedSession,
-          batch_size: Number(els.relatedBatch.value) || 20,
+          batch_size: state.pageMode === 'page'
+            ? state.pageSize
+            : (Number(els.relatedBatch.value) || 20),
         },
       });
       applyRelatedBatch(data, true);
@@ -4279,6 +4304,7 @@
   function applyPreview(items, data) {
     items = dropBlockedAuthors(items);
     state.items = items;
+    state.gridPage = 1;
     state.itemsMode = state.mode;
     state.picked = new Map();
     items.forEach((item) => state.picked.set(item.id, true));
@@ -6274,6 +6300,7 @@
     state.relatedBatchNo = 0;
     state.mainVerdicts.clear();
     state.mainScanFailed.clear();
+    state.gridPage = 1;
     renderGrid();
     updateNextButton();
     if (state.mode === 'related') {
@@ -6292,9 +6319,17 @@
     });
   }
 
+  function displayMainItems() {
+    const base = visibleMainItems();
+    if (state.pageMode !== 'page') return base;
+    const start = Math.max(0, (state.gridPage - 1) * state.pageSize);
+    return base.slice(start, start + state.pageSize);
+  }
+
   function setOnlyAi(enabled) {
     state.onlyAi = Boolean(enabled);
     if (els.onlyAiToggle) els.onlyAiToggle.checked = state.onlyAi;
+    state.gridPage = 1;
     if (state.onlyAi) {
       state.items.forEach((item) => {
         if (!item.is_ai) state.picked.set(item.id, false);
@@ -6310,15 +6345,116 @@
   function renderGrid() {
     els.grid.textContent = '';
     const frag = document.createDocumentFragment();
-    visibleMainItems().forEach((item) => {
+    displayMainItems().forEach((item) => {
       frag.appendChild(buildCard(item));
     });
     els.grid.appendChild(frag);
     if (els.filterEmpty) {
-      els.filterEmpty.hidden = !(state.items.length > 0 && els.grid.children.length === 0);
+      els.filterEmpty.hidden = !(visibleMainItems().length > 0 && els.grid.children.length === 0);
     }
+    renderGridPager();
     updateDownloadButton();
     scheduleAutoMainScan();
+  }
+
+  function canLoadMorePages() {
+    if (state.mode === 'tag' || state.mode === 'user') {
+      return Boolean(state.tagCursor) && !state.nextBusy;
+    }
+    if (state.mode === 'related') {
+      return Boolean(state.relatedSession) && !state.relatedExhausted && !state.relatedBusy;
+    }
+    if (state.mode === 'similar') {
+      return state.relatedSession
+        ? (!state.relatedExhausted && !state.relatedBusy)
+        : (Boolean(state.ids.length) && !state.nextBusy);
+    }
+    return false;
+  }
+
+  async function gotoGridPage(target) {
+    const page = Math.max(1, Math.floor(Number(target) || 1));
+    state.gridPage = page;
+    renderGrid();
+    let guard = 0;
+    while (visibleMainItems().length < page * state.pageSize && guard < 12 && canLoadMorePages()) {
+      const before = state.items.length;
+      await nextBatch();
+      if (state.items.length === before) break;
+      guard += 1;
+    }
+    renderGrid();
+    saveSettings();
+  }
+
+  function renderGridPager() {
+    const el = els.gridPager;
+    if (!el) return;
+    const enabled = state.pageMode === 'page';
+    el.hidden = !enabled || visibleMainItems().length === 0;
+    if (els.pageSizeSelect) els.pageSizeSelect.hidden = !enabled;
+    if (!enabled) return;
+    el.textContent = '';
+    const totalLoaded = Math.max(1, Math.ceil(visibleMainItems().length / state.pageSize));
+    const current = Math.min(Math.max(1, state.gridPage), totalLoaded);
+    const canMore = canLoadMorePages();
+    const addBtn = (label, page, options = {}) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = label;
+      if (options.current) btn.classList.add('is-current');
+      btn.disabled = Boolean(options.disabled);
+      if (options.title) btn.title = options.title;
+      btn.addEventListener('click', () => gotoGridPage(page));
+      el.appendChild(btn);
+    };
+    addBtn('‹', current - 1, { disabled: current <= 1, title: '上一页' });
+    const windowSize = 7;
+    let start = Math.max(1, current - 3);
+    let end = Math.min(totalLoaded, start + windowSize - 1);
+    start = Math.max(1, end - windowSize + 1);
+    if (start > 1) {
+      addBtn('1', 1);
+      if (start > 2) {
+        const gap = document.createElement('span');
+        gap.className = 'pager-gap';
+        gap.textContent = '…';
+        el.appendChild(gap);
+      }
+    }
+    for (let page = start; page <= end; page += 1) {
+      addBtn(String(page), page, { current: page === current });
+    }
+    if (end < totalLoaded) {
+      addBtn(String(totalLoaded), totalLoaded);
+    }
+    addBtn('›', current + 1, {
+      disabled: !(current < totalLoaded || canMore),
+      title: canMore ? '下一页' : '没有更多了',
+    });
+  }
+
+  function bindPageMode() {
+    if (els.pageModeSelect) {
+      els.pageModeSelect.addEventListener('change', () => {
+        state.pageMode = els.pageModeSelect.value === 'page' ? 'page' : 'scroll';
+        state.gridPage = 1;
+        if (els.pageSizeSelect) els.pageSizeSelect.hidden = state.pageMode !== 'page';
+        renderGrid();
+        updateNextButton();
+        saveSettings();
+      });
+    }
+    if (els.pageSizeSelect) {
+      els.pageSizeSelect.addEventListener('change', () => {
+        const value = Number(els.pageSizeSelect.value);
+        state.pageSize = [10, 20, 30, 50].includes(value) ? value : 20;
+        state.gridPage = 1;
+        renderGrid();
+        updateNextButton();
+        saveSettings();
+      });
+    }
   }
 
   function buildCard(item) {
@@ -6446,7 +6582,7 @@
   /* ── 选择 ───────────────────────────────────────── */
 
   function syncSelectAll() {
-    const visible = visibleMainItems();
+    const visible = displayMainItems();
     const total = visible.length;
     const picked = visible.reduce((n, item) => n + (state.picked.get(item.id) ? 1 : 0), 0);
     els.selectAll.checked = total > 0 && picked === total;
@@ -6463,7 +6599,7 @@
   function bindSelectAll() {
     els.selectAll.addEventListener('change', () => {
       const on = els.selectAll.checked;
-      visibleMainItems().forEach((item) => state.picked.set(item.id, on));
+      displayMainItems().forEach((item) => state.picked.set(item.id, on));
       syncSelectAll();
       updateDownloadButton();
     });
@@ -6472,10 +6608,11 @@
   function updateDownloadButton() {
     const running = Boolean(state.jobId);
     const scanRunning = isScanRunning();
-    const count = visibleMainItems().reduce((n, item) => n + (state.picked.get(item.id) ? 1 : 0), 0);
+    const count = displayMainItems().reduce((n, item) => n + (state.picked.get(item.id) ? 1 : 0), 0);
     const disabled = running || scanRunning || !state.connected || count === 0;
     if (!state.scanning) els.scanBtn.disabled = running || scanRunning;
     els.cancelBtn.hidden = !running;
+    if (els.topCancelBtn) els.topCancelBtn.hidden = !running;
     if (els.downloadTopBtn) {
       els.downloadTopBtn.disabled = disabled;
       els.downloadTopBtn.textContent = count > 0 && !running ? `下载所选 ${count} 个` : '下载所选';
@@ -6494,7 +6631,7 @@
       showToast('AI 扫描进行中，请先关闭扫描', 'error');
       return;
     }
-    const pickedItems = visibleMainItems().filter((item) => state.picked.get(item.id));
+    const pickedItems = displayMainItems().filter((item) => state.picked.get(item.id));
     if (!pickedItems.length) {
       showToast('还没有勾选作品', 'error');
       return;
@@ -6530,6 +6667,7 @@
       });
       state.jobId = data.job_id;
       els.dock.dataset.state = 'running';
+      if (els.topCancelBtn) els.topCancelBtn.hidden = false;
       els.openOutputBtn.hidden = true;
       els.cancelBtn.hidden = false;
       els.retryFailedBtn.hidden = true;
@@ -6732,6 +6870,7 @@
     clearTimeout(state.pollTimer);
     els.dock.dataset.state = 'idle';
     els.cancelBtn.hidden = true;
+    if (els.topCancelBtn) els.topCancelBtn.hidden = true;
     els.openOutputBtn.hidden = false;
     els.sparkNote.hidden = false;
     els.sparkNote.textContent = '任务结束，速度曲线已定格';
@@ -6742,6 +6881,7 @@
     const skipped = Number(job.skipped_works) || 0;
     const failed = Number(job.failed_works) || 0;
     els.retryFailedBtn.hidden = failed === 0;
+    if (els.topRetryBtn) els.topRetryBtn.hidden = failed === 0;
     const bytes = humanBytes(job.total_bytes);
     const summary = `完成 ${done} 个作品${skipped ? `，跳过 ${skipped} 个` : ''}${failed ? `，失败 ${failed} 个` : ''}，共 ${bytes}`;
     if (job.state === 'cancelled') {
@@ -6814,6 +6954,7 @@
   async function cancelJob() {
     if (!state.jobId) return;
     els.cancelBtn.disabled = true;
+    if (els.topCancelBtn) els.topCancelBtn.disabled = true;
     try {
       await api(`/api/jobs/${encodeURIComponent(state.jobId)}/cancel`, { method: 'POST', body: {} });
       showToast('已请求停止，正在收尾');
@@ -6821,6 +6962,7 @@
       showToast(err.message, 'error');
     } finally {
       els.cancelBtn.disabled = false;
+      if (els.topCancelBtn) els.topCancelBtn.disabled = false;
     }
   }
 
@@ -7750,6 +7892,9 @@
     if (els.downloadTopBtn) els.downloadTopBtn.addEventListener('click', startDownload);
     els.cancelBtn.addEventListener('click', cancelJob);
     els.retryFailedBtn.addEventListener('click', retryFailedDownloads);
+    if (els.topCancelBtn) els.topCancelBtn.addEventListener('click', cancelJob);
+    if (els.topRetryBtn) els.topRetryBtn.addEventListener('click', retryFailedDownloads);
+    bindPageMode();
     els.openOutputBtn.addEventListener('click', openOutput);
     els.openOutputTop.addEventListener('click', openOutput);
     els.concurrencyInput.addEventListener('input', () => {
