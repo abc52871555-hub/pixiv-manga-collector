@@ -4112,10 +4112,53 @@
     });
   }
 
+  const BROWSE_R18_RANKING = {
+    day: 'day_r18',
+    week: 'week_r18',
+    month: 'day_r18',
+    week_rookie: 'day_r18',
+    week_original: 'week_r18',
+  };
+  const BROWSE_R18_BASE = {
+    day_r18: 'day',
+    week_r18: 'week',
+    day_male_r18: 'day',
+    day_female_r18: 'day',
+  };
+  // 这些来源本身没有 R-18 内容（Pixiv 的推荐/新作流不返回 R-18）
+  const BROWSE_NO_R18_SOURCES = new Set(['recommended', 'new', 'users']);
+
   function setBrowseR18(mode, options = {}) {
     const browse = browseState();
     const safe = ['all', 'no', 'only'].includes(mode) ? mode : 'all';
     browse.r18Mode = safe;
+    if (safe === 'only') {
+      // 榜单有专门的 R-18 版本；没有 R-18 的来源直接切到 R-18 日榜
+      if (browse.source === 'ranking' && !String(browse.rankingMode).endsWith('_r18')) {
+        browse.rankingMode = BROWSE_R18_RANKING[browse.rankingMode] || 'day_r18';
+      }
+      if (BROWSE_NO_R18_SOURCES.has(browse.source)) {
+        browse.source = 'ranking';
+        browse.rankingMode = 'day_r18';
+        if (els.browseSources) {
+          els.browseSources.querySelectorAll('button').forEach((btn) => {
+            btn.classList.toggle('is-active', btn.dataset.source === 'ranking');
+          });
+        }
+        if (els.browseRankingMode) {
+          els.browseRankingMode.hidden = false;
+          els.browseRankingMode.value = 'day_r18';
+        }
+        if (els.browseTagRow) els.browseTagRow.hidden = true;
+        showToast('「为你推荐 / 新作」没有 R-18 内容，已切到 R-18 日榜');
+      }
+    } else if (String(browse.rankingMode).endsWith('_r18')) {
+      browse.rankingMode = BROWSE_R18_BASE[browse.rankingMode] || 'day';
+    }
+    if (els.browseRankingMode) {
+      const hasOption = Array.from(els.browseRankingMode.options).some((opt) => opt.value === browse.rankingMode);
+      if (hasOption) els.browseRankingMode.value = browse.rankingMode;
+    }
     if (els.browseR18) {
       els.browseR18.querySelectorAll('button').forEach((btn) => {
         const on = btn.dataset.r18 === safe;
@@ -4191,7 +4234,9 @@
       if (els.browseStatus) {
         els.browseStatus.textContent = count
           ? `已加载 ${count} ${unit}${browse.exhausted ? '（到底了）' : '，继续下滑看更多'}`
-          : '没有内容，换一个入口试试';
+          : (browse.r18Mode === 'only'
+            ? '这个来源这次没有 R-18 作品：换「标签 / 关注 / AI 标签」，或稍后刷新'
+            : '没有内容，换一个入口试试');
       }
       updateBrowseScanUi();
       scheduleAutoScan();

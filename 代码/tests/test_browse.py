@@ -191,10 +191,12 @@ class BrowseTest(unittest.TestCase):
 
     def test_ranking_modes_match_pixiv_names(self):
         """新人/原创的接口名是 week_rookie / week_original，写成 rookie 会 400。"""
-        self.assertEqual(
-            server.RANKING_MODES,
-            ("day", "week", "month", "week_rookie", "week_original"),
-        )
+        base_modes = ("day", "week", "month", "week_rookie", "week_original")
+        for mode in base_modes:
+            self.assertIn(mode, server.RANKING_MODES)
+        # 后面追加的 R-18 榜单也必须是真的接口名
+        for mode in ("day_r18", "week_r18", "day_male_r18", "day_female_r18"):
+            self.assertIn(mode, server.RANKING_MODES)
         for mode in ("week_rookie", "week_original"):
             self.client.calls.clear()
             self._call(ranking_mode=mode)

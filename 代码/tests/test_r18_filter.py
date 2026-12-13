@@ -54,6 +54,19 @@ class MixedClient:
         ]}
 
 
+class RankingClient(MixedClient):
+    """记录榜单 mode，用来验证「仅 R-18」自动换成 R-18 榜单。"""
+
+    def __init__(self):
+        self.modes = []
+
+    def illust_ranking(self, mode="day", offset=0, budget=None):
+        self.modes.append(mode)
+        if mode.endswith("_r18"):
+            return {"illusts": [make_illust(401, 1)]}
+        return {"illusts": [make_illust(402, 0)]}
+
+
 class R18FilterTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -132,6 +145,30 @@ class R18FilterTest(unittest.TestCase):
         for item in data["items"]:
             self.assertGreater(item["x_restrict"], 0)
             self.assertFalse(item["is_r18g"], "仅 R-18 也不该带 R-18G")
+
+    # -- 榜单自动切 R-18 版 ------------------------------------------------
+
+    def test_ranking_auto_switches_to_r18(self):
+        client = RankingClient()
+        payload = {"source": "ranking", "ranking_mode": "day", "limit": 20, "pages": 1,
+                   "r18": True, "r18_only": True, "exclude_r18g": True}
+        data = server.preview_by_browse(client, payload, FakeBudget(), [])
+        self.assertEqual(client.modes[0], "day_r18")
+        self.assertTrue(data["items"])
+        for item in data["items"]:
+            self.assertGreater(item["x_restrict"], 0)
+
+    def test_ranking_keeps_normal_mode_when_not_r18_only(self):
+        client = RankingClient()
+        payload = {"source": "ranking", "ranking_mode": "week", "limit": 20, "pages": 1}
+        server.preview_by_browse(client, payload, FakeBudget(), [])
+        self.assertEqual(client.modes[0], "week")
+
+    def test_r18_ranking_map(self):
+        self.assertEqual(server.R18_RANKING_MAP["day"], "day_r18")
+        self.assertEqual(server.R18_RANKING_MAP["month"], "day_r18")
+        for mode in server.R18_RANKING_MAP.values():
+            self.assertIn(mode, server.RANKING_MODES)
 
 
 if __name__ == "__main__":
