@@ -1168,7 +1168,7 @@ body.ui-cards .key-dialog::backdrop {
 }
 
 body.ui-buttons :is(
-  .btn, .icon-btn, .rail-tab, .chip, .tab, .browse-filters button,
+  .btn, .icon-btn, .rail-tab, .chip, .browse-filters button,
   .saved-chip, input, select, textarea
 ) {
   background-color: color-mix(in srgb, var(--paper-bright) calc(var(--ui-button-alpha, 1) * 100%), transparent);

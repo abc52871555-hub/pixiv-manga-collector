@@ -2453,3 +2453,7 @@ input[type="range"] {
   position: relative;
   z-index: 45;
 }
+
+/* 顶栏 / 结果区头部是横条，也给圆角，别露方角 */
+.ws-head { border-radius: var(--radius-md); }
+.rail-head { border-radius: var(--radius-md) var(--radius-md) 0 0; }

@@ -145,6 +145,11 @@ class UiAssetsTest(unittest.TestCase):
         self.assertIn('var(--ui-glass-blur', self.style_css)
         self.assertIn('z-index: 45', self.style_css)
 
+    def test_translucent_buttons_keep_tab_shape(self):
+        # 标签页本来就是文字 + 下划线，不能被按钮透明度变成方块
+        self.assertNotIn('.chip, .tab,', self.css)
+        self.assertIn('.ws-head { border-radius', self.style_css)
+
     def test_browse_page_mode(self):
         self.assertIn('id="browseModeSelect"', self.html)
         self.assertIn('id="browsePageSizeSelect"', self.html)
