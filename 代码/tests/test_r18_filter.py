@@ -148,9 +148,18 @@ class R18FilterTest(unittest.TestCase):
 
     # -- 榜单自动切 R-18 版 ------------------------------------------------
 
-    def test_ranking_auto_switches_to_r18(self):
+    def test_ranking_does_not_auto_switch(self):
+        """选了仅 R-18 也不自动改榜单（用户自己在下拉里选 R-18 版）。"""
         client = RankingClient()
         payload = {"source": "ranking", "ranking_mode": "day", "limit": 20, "pages": 1,
+                   "r18": True, "r18_only": True, "exclude_r18g": True}
+        data = server.preview_by_browse(client, payload, FakeBudget(), [])
+        self.assertEqual(client.modes[0], "day")
+        self.assertEqual(data["items"], [])
+
+    def test_explicit_r18_ranking_mode(self):
+        client = RankingClient()
+        payload = {"source": "ranking", "ranking_mode": "day_r18", "limit": 20, "pages": 1,
                    "r18": True, "r18_only": True, "exclude_r18g": True}
         data = server.preview_by_browse(client, payload, FakeBudget(), [])
         self.assertEqual(client.modes[0], "day_r18")
@@ -163,12 +172,6 @@ class R18FilterTest(unittest.TestCase):
         payload = {"source": "ranking", "ranking_mode": "week", "limit": 20, "pages": 1}
         server.preview_by_browse(client, payload, FakeBudget(), [])
         self.assertEqual(client.modes[0], "week")
-
-    def test_r18_ranking_map(self):
-        self.assertEqual(server.R18_RANKING_MAP["day"], "day_r18")
-        self.assertEqual(server.R18_RANKING_MAP["month"], "day_r18")
-        for mode in server.R18_RANKING_MAP.values():
-            self.assertIn(mode, server.RANKING_MODES)
 
 
 if __name__ == "__main__":

@@ -4112,13 +4112,6 @@
     });
   }
 
-  const BROWSE_R18_RANKING = {
-    day: 'day_r18',
-    week: 'week_r18',
-    month: 'day_r18',
-    week_rookie: 'day_r18',
-    week_original: 'week_r18',
-  };
   const BROWSE_R18_BASE = {
     day_r18: 'day',
     week_r18: 'week',
@@ -4133,10 +4126,7 @@
     const safe = ['all', 'no', 'only'].includes(mode) ? mode : 'all';
     browse.r18Mode = safe;
     if (safe === 'only') {
-      // 榜单有专门的 R-18 版本；没有 R-18 的来源直接切到 R-18 日榜
-      if (browse.source === 'ranking' && !String(browse.rankingMode).endsWith('_r18')) {
-        browse.rankingMode = BROWSE_R18_RANKING[browse.rankingMode] || 'day_r18';
-      }
+      // 没有 R-18 的来源直接切到 R-18 日榜（榜单模式不自动改，用户自己在下拉里选）
       if (BROWSE_NO_R18_SOURCES.has(browse.source)) {
         browse.source = 'ranking';
         browse.rankingMode = 'day_r18';
@@ -4235,7 +4225,9 @@
         els.browseStatus.textContent = count
           ? `已加载 ${count} ${unit}${browse.exhausted ? '（到底了）' : '，继续下滑看更多'}`
           : (browse.r18Mode === 'only'
-            ? '这个来源这次没有 R-18 作品：换「标签 / 关注 / AI 标签」，或稍后刷新'
+            ? (browse.source === 'ranking'
+              ? '当前榜单没有 R-18 作品：请在上面榜单下拉里选「日榜 R-18 / 周榜 R-18」等'
+              : '这个来源这次没有 R-18 作品：换「标签 / 关注 / AI 标签」，或稍后刷新')
             : '没有内容，换一个入口试试');
       }
       updateBrowseScanUi();

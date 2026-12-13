@@ -138,16 +138,7 @@ RANKING_MODES = (
     "day_r18", "week_r18", "day_male_r18", "day_female_r18",
 )
 
-# 打开「仅 R-18」时把普通榜单换成对应的 R-18 榜单（month 没有 R-18 版）
-R18_RANKING_MAP = {
-    "day": "day_r18",
-    "week": "week_r18",
-    "month": "day_r18",
-    "week_rookie": "day_r18",
-    "week_original": "week_r18",
-    "day_male": "day_male_r18",
-    "day_female": "day_female_r18",
-}
+# R-18 榜单模式（用户在下拉里自己选；不再自动把普通榜单换成 R-18 版）
 
 # 通用标签黑名单（相似模式抽取种子标签时过滤）
 GENERIC_TAGS = {
@@ -2048,9 +2039,6 @@ def preview_by_browse(client, payload, budget, warnings):
         ranking_mode = "day"
     r18 = _bool(payload.get("r18"), False)
     r18_only = _bool(payload.get("r18_only"), False)
-    # 榜单是唯一「有专门 R-18 版本」的来源：勾了仅 R-18 就自动换成 R-18 榜单
-    if r18_only and source == "ranking" and not ranking_mode.endswith("_r18"):
-        ranking_mode = R18_RANKING_MAP.get(ranking_mode, "day_r18")
     exclude_r18g = _bool(payload.get("exclude_r18g"), True)
     work_type = str(payload.get("work_type") or "all").lower()
     limit = _clamp_int(payload.get("limit"), 1, 100, 20)
