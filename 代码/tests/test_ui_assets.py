@@ -150,6 +150,11 @@ class UiAssetsTest(unittest.TestCase):
         self.assertNotIn('.chip, .tab,', self.css)
         self.assertIn('.ws-head { border-radius', self.style_css)
 
+    def test_tag_string_actions(self):
+        self.assertNotIn('id="tagPresets"', self.html)
+        self.assertIn('id="clearTagsBtn"', self.html)
+        self.assertIn('保存标签串', self.html)
+
     def test_browse_page_mode(self):
         self.assertIn('id="browseModeSelect"', self.html)
         self.assertIn('id="browsePageSizeSelect"', self.html)

@@ -2019,6 +2019,10 @@ def _browse_fetch(client, source, state, tag, ranking_mode, budget):
     if source == "new":
         return client.illust_new(state.get("max_id") or None, budget=budget)
     if source == "follow":
+        if page_url:
+            # /v2/illust/follow 会带 next_url；不顺着它翻会一直拿第一页，
+            # 下一批全是重复 → 前端误判“到底了”
+            return client.api_get(page_url, budget=budget)
         return client.illust_follow(state.get("offset", 0), budget=budget)
     if source == "users":
         return client.user_recommended(page_url, state.get("offset", 0), budget=budget)

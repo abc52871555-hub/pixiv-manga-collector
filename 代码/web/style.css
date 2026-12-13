@@ -2457,3 +2457,11 @@ input[type="range"] {
 /* 顶栏 / 结果区头部是横条，也给圆角，别露方角 */
 .ws-head { border-radius: var(--radius-md); }
 .rail-head { border-radius: var(--radius-md) var(--radius-md) 0 0; }
+
+/* 标签：保存整串 / 清空 */
+.tag-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0 2px;
+}

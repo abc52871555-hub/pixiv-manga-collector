@@ -152,6 +152,21 @@ class FakeBrowseClient:
         return {"illusts": illusts, "next_url": next_url}
 
 
+class FollowPagedClient(FakeBrowseClient):
+    """关注流带 next_url 的假客户端：第二页必须顺着 next_url 取。"""
+
+    def illust_follow(self, offset=0, budget=None):
+        self.calls.append(("follow", offset))
+        return {
+            "illusts": make_illusts(950000, 5),
+            "next_url": "https://app-api.pixiv.net/v2/illust/follow?restrict=public&offset=30",
+        }
+
+    def api_get(self, url, params=None, budget=None):
+        self.calls.append(("follow_page", url))
+        return {"illusts": make_illusts(951000, 5), "next_url": None}
+
+
 class BrowseTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -193,6 +208,23 @@ class BrowseTest(unittest.TestCase):
         self.assertGreaterEqual(len(data["users"]), 5)
         self.assertEqual(data["users"][0]["id"], 2000)
         self.assertTrue(any(call[0] == "following" and call[1] == 777 for call in self.client.calls))
+
+    def test_follow_uses_next_url(self):
+        client = FollowPagedClient()
+        server.STATE.client = client
+        first = server.preview_by_browse(
+            client, {"source": "follow", "limit": 5, "pages": 1, "work_type": "all"}, FakeBudget(), []
+        )
+        self.assertEqual(first["items"][0]["id"], 950000)
+        self.assertTrue(first["next_cursor"])
+        second = server.preview_by_browse(
+            client,
+            {"source": "follow", "limit": 5, "pages": 1, "work_type": "all", "cursor": first["next_cursor"]},
+            FakeBudget(),
+            [],
+        )
+        self.assertEqual(second["items"][0]["id"], 951000)
+        self.assertTrue(any(call[0] == "follow_page" for call in client.calls))
 
     def test_ranking_drains_every_page(self):
         seen = []

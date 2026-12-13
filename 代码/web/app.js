@@ -210,7 +210,7 @@
     panelSimilar: $('#panelSimilar'),
     tagInput: $('#tagInput'),
     tagChips: $('#tagChips'),
-    tagPresets: $('#tagPresets'),
+    clearTagsBtn: $('#clearTagsBtn'),
     tagHistoryWrap: $('#tagHistoryWrap'),
     tagHistory: $('#tagHistory'),
     tagHistoryClear: $('#tagHistoryClear'),
@@ -620,7 +620,7 @@
     state.savedTags = state.savedTags.slice(0, 12);
     writeSaved(SAVED_TAGS_KEY, state.savedTags);
     renderSavedTags();
-    showToast(`已保存 ${tags.length} 个标签`);
+    showToast(`已保存标签串（${tags.length} 个标签）`);
   }
 
   function saveInputIds() {
@@ -663,7 +663,13 @@
       const label = document.createElement('span');
       label.textContent = entry.join(' + ');
       label.title = entry.join(', ');
-      label.addEventListener('click', () => addTags(entry));
+      label.addEventListener('click', () => {
+        state.tags = [...entry];
+        els.tagInput.value = '';
+        renderTags();
+        saveSettings();
+        showToast(`已载入标签串：${entry.join(' + ')}`);
+      });
       chip.append(label, makeSavedRemove(() => {
         const key = entry.map((tag) => tag.toLowerCase()).sort().join('|');
         state.savedTags = state.savedTags.filter(
@@ -3458,20 +3464,6 @@
       els.tagChips.appendChild(chip);
     });
     updateSaveButton();
-  }
-
-  function renderPresets() {
-    const presets = ['漫画', '厚塗り', '水彩', 'モノクロ', 'ちびキャラ', '背景'];
-    els.tagPresets.textContent = '';
-    presets.forEach((tag) => {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.textContent = `+ ${tag}`;
-      btn.addEventListener('click', () => {
-        if (addTags([tag])) els.tagInput.focus();
-      });
-      els.tagPresets.appendChild(btn);
-    });
   }
 
   function bindTagInput() {
@@ -7855,13 +7847,21 @@
     if (els.recheckDepsBtn) els.recheckDepsBtn.addEventListener('click', loadCapabilities);
     bindTagInput();
     bindSelectAll();
-    renderPresets();
     renderIdChips();
     renderAccount();
     drawSpark([], 0);
     els.tagHistoryClear.addEventListener('click', clearSavedTags);
     els.idHistoryClear.addEventListener('click', clearSavedIds);
     els.saveTagsBtn.addEventListener('click', saveInputTags);
+    if (els.clearTagsBtn) {
+      els.clearTagsBtn.addEventListener('click', () => {
+        state.tags = [];
+        els.tagInput.value = '';
+        renderTags();
+        saveSettings();
+        showToast('标签已清空');
+      });
+    }
     els.saveIdsBtn.addEventListener('click', saveInputIds);
 
     els.tokenInput.addEventListener('input', () => {
