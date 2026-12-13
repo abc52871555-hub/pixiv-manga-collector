@@ -962,6 +962,10 @@ class PixivClient:
             return data["illust"]
         return data
 
+    def illust_detail_raw(self, illust_id, budget=None):
+        """作品详情的完整响应（保留 illust 外层），页面的「查看原数据」用。"""
+        return self.api_get("/v1/illust/detail", params={"illust_id": int(illust_id)}, budget=budget)
+
     def illust_related(self, illust_id, budget=None):
         """相关推荐（v1 已失效，必须用 v2）。"""
         return self.api_get(
@@ -1577,6 +1581,68 @@ EXPOSURE_KEY_LABELS = {
     "noise_schedule": "噪声调度",
 }
 HIGH_RISK_FIELD_KEYS = ("parameters", "prompt", "workflow", "sd-metadata", "comment", "matched_strings")
+
+
+def describe_exposure(fields, markers, file_count=1):
+    """把命中字段归纳成人类可读的「暴露情况」。
+
+    AI 扫描结果和「查看数据残留」共用这一套判定，同一张图在两处不会给出
+    不同的等级或描述。
+    """
+    categories = []
+    seen_categories = set()
+    sources = set()
+    keys = []
+    for field_key in fields.keys():
+        module_key = field_key.split(":", 1)[1] if ":" in field_key else field_key
+        parts = module_key.split(":")
+        if parts:
+            sources.add(str(parts[0]).upper())
+        key = parts[-1].lower() if parts else module_key.lower()
+        keys.append(key)
+        label = EXPOSURE_KEY_LABELS.get(key)
+        if not label:
+            if key.startswith("xp"):
+                label = "Windows 文本字段"
+            elif key in ("software",):
+                label = "生成软件信息"
+            else:
+                label = f"{key} 字段"
+        if label not in seen_categories:
+            seen_categories.add(label)
+            categories.append(label)
+
+    marker_text = " ".join(str(marker).lower() for marker in markers)
+    high_risk_tokens = (
+        "stable diffusion", "novelai", "comfyui", "midjourney", "<lora:",
+        "model_hash", "negative prompt", "steps", "sampler", "cfg scale", "parameters",
+    )
+    is_high = any(key in HIGH_RISK_FIELD_KEYS for key in keys) or any(
+        token in marker_text for token in high_risk_tokens
+    )
+    level = "高" if is_high else ("中" if fields else "低")
+
+    source_text = "、".join(sorted(sources)) or "图片"
+    if categories:
+        summary = (
+            f"在 {source_text} 元数据中发现 {len(fields)} 个残留字段"
+            f"（涉及 {file_count} 个文件）：{'、'.join(categories[:6])}。"
+        )
+    else:
+        summary = "发现可疑图片元数据，但未能归类具体字段。"
+    if is_high:
+        summary += "这些内容可能暴露完整提示词、采样器/步数/种子、模型或 LoRA 名称，以及生成流程。"
+    else:
+        summary += "这些内容可能暴露使用的生成软件或文本注释信息。"
+
+    return {
+        "level": level,
+        "summary": summary,
+        "categories": categories[:8],
+        "field_count": len(fields),
+        "sources": sorted(sources),
+        "files": file_count,
+    }
 
 
 def is_ai_work(illust):
@@ -2295,6 +2361,18 @@ def api_illust_peek(illust_id):
     }
 
 
+def api_illust_raw(illust_id):
+    """作品的原始数据：Pixiv ``/v1/illust/detail`` 原样返回，供页面核对字段。"""
+    work_id = _int(illust_id, 0)
+    if work_id <= 0:
+        raise PixivError("作品 ID 无效", 400)
+    _ensure_client_token()
+    payload = STATE.client.illust_detail_raw(work_id, budget=ApiBudget(4))
+    if not isinstance(payload, dict):
+        raise PixivError("接口返回的数据格式不对", 502)
+    return {"ok": True, "id": work_id, "data": payload}
+
+
 # ---------------------------------------------------------------------------
 # 逛逛：扫描作品第一页的 AI 痕迹
 # ---------------------------------------------------------------------------
@@ -2332,8 +2410,30 @@ def _scan_fetch_bytes(url, timeout=20):
         response.close()
 
 
+def _residue_detail(result):
+    """把完整元数据收成一个可展开的对象，供页面「查看数据残留」用。
+
+    ``fields`` 里的每个 value 在 metadata_inspect 里已按 MAX_FIELD_CHARS 截断，
+    这里不再二次压缩，否则用户看不到长 workflow。
+    """
+    fields = {}
+    for name, value in (result.get("fields") or {}).items():
+        fields[str(name)] = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    return {
+        "format": str(result.get("format") or ""),
+        "has_metadata": bool(result.get("has_metadata")),
+        "damaged": bool(result.get("damaged")),
+        "fields": fields,
+        "evidence": str(result.get("evidence") or ""),
+        "markers": [str(m) for m in (result.get("generation_markers") or [])],
+        "notes": [str(n) for n in (result.get("notes") or [])][:10],
+        "field_count": len(fields),
+        "exposure": describe_exposure(fields, result.get("generation_markers") or []),
+    }
+
+
 def _scan_and_inspect(work_id, url):
-    """下载 + 解包元数据（含 LSB 深扫），返回精简结论。"""
+    """下载 + 解包元数据（含 LSB 深扫），返回精简结论 + 完整残留数据。"""
     data = _scan_fetch_bytes(url)
     suffix = os.path.splitext(urllib.parse.urlsplit(url).path)[1].lower() or ".png"
     if suffix not in ALLOWED_UPLOAD_EXT:
@@ -2355,6 +2455,7 @@ def _scan_and_inspect(work_id, url):
         "damaged": bool(result.get("damaged")),
         "bytes": len(data),
         "error": str(result.get("error") or ""),
+        "detail": _residue_detail(result),
     }
 
 
@@ -4174,61 +4275,8 @@ class ScanJob:
 
     def _describe_exposure(self, file_results, fields, markers):
         """把命中字段归纳成人类可读的“暴露情况”。"""
-        categories = []
-        seen_categories = set()
-        sources = set()
-        keys = []
-        for field_key in fields.keys():
-            module_key = field_key.split(":", 1)[1] if ":" in field_key else field_key
-            parts = module_key.split(":")
-            if parts:
-                sources.add(str(parts[0]).upper())
-            key = parts[-1].lower() if parts else module_key.lower()
-            keys.append(key)
-            label = EXPOSURE_KEY_LABELS.get(key)
-            if not label:
-                if key.startswith("xp"):
-                    label = "Windows 文本字段"
-                elif key in ("software",):
-                    label = "生成软件信息"
-                else:
-                    label = f"{key} 字段"
-            if label not in seen_categories:
-                seen_categories.add(label)
-                categories.append(label)
-
-        marker_text = " ".join(str(marker).lower() for marker in markers)
-        high_risk_tokens = (
-            "stable diffusion", "novelai", "comfyui", "midjourney", "<lora:",
-            "model_hash", "negative prompt", "steps", "sampler", "cfg scale", "parameters",
-        )
-        is_high = any(key in HIGH_RISK_FIELD_KEYS for key in keys) or any(
-            token in marker_text for token in high_risk_tokens
-        )
-        level = "高" if is_high else ("中" if fields else "低")
-
-        source_text = "、".join(sorted(sources)) or "图片"
         file_count = len({entry.get("file") for entry in file_results if entry.get("file")})
-        if categories:
-            summary = (
-                f"在 {source_text} 元数据中发现 {len(fields)} 个残留字段"
-                f"（涉及 {file_count} 个文件）：{'、'.join(categories[:6])}。"
-            )
-        else:
-            summary = "发现可疑图片元数据，但未能归类具体字段。"
-        if is_high:
-            summary += "这些内容可能暴露完整提示词、采样器/步数/种子、模型或 LoRA 名称，以及生成流程。"
-        else:
-            summary += "这些内容可能暴露使用的生成软件或文本注释信息。"
-
-        return {
-            "level": level,
-            "summary": summary,
-            "categories": categories[:8],
-            "field_count": len(fields),
-            "sources": sorted(sources),
-            "files": file_count,
-        }
+        return describe_exposure(fields, markers, file_count)
 
     def _write_metadata_record(self, work_dir, record):
         try:
@@ -6682,6 +6730,10 @@ class Handler(BaseHTTPRequestHandler):
         match_deps = re.fullmatch(r"/api/deps/status/([A-Za-z0-9_-]+)", path)
         if match_deps:
             self._send_json(api_deps_status(match_deps.group(1)))
+            return
+        match_illust_raw = re.fullmatch(r"/api/illust/(\d+)/raw", path)
+        if match_illust_raw:
+            self._send_json(api_illust_raw(match_illust_raw.group(1)))
             return
         match_illust = re.fullmatch(r"/api/illust/(\d+)", path)
         if match_illust:

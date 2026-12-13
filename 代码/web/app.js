@@ -83,6 +83,25 @@
     singleIdInput: $('#singleIdInput'),
     singleExtractBtn: $('#singleExtractBtn'),
     singleNote: $('#singleNote'),
+    singleRawRow: $('#singleRawRow'),
+    singleRawBtn: $('#singleRawBtn'),
+    rawDialog: $('#rawDialog'),
+    rawDialogTitle: $('#rawDialogTitle'),
+    rawDialogClose: $('#rawDialogClose'),
+    rawDialogHint: $('#rawDialogHint'),
+    rawJson: $('#rawJson'),
+    rawCopyBtn: $('#rawCopyBtn'),
+    residueDialog: $('#residueDialog'),
+    residueDialogClose: $('#residueDialogClose'),
+    residueHint: $('#residueHint'),
+    residueExposure: $('#residueExposure'),
+    residueKeys: $('#residueKeys'),
+    residueEvidence: $('#residueEvidence'),
+    residueDetails: $('#residueDetails'),
+    residueDetailsSummary: $('#residueDetailsSummary'),
+    residueFields: $('#residueFields'),
+    residueCopyBtn: $('#residueCopyBtn'),
+    residuePixivLink: $('#residuePixivLink'),
     autoLoginStatus: $('#autoLoginStatus'),
     libraryBtn: $('#libraryBtn'),
     libraryDialog: $('#libraryDialog'),
@@ -444,6 +463,8 @@
     seedTimer: null,
     seedError: '',
     seedFetchSeq: 0,
+    singleId: 0,           // 单作品提取成功后的作品 ID，「查看原数据」用
+    residuePayload: null,  // 当前弹出的数据残留原始对象，「复制 JSON」用
     scan: {
       id: null,
       timer: null,
@@ -1603,6 +1624,8 @@
       updateDownloadButton();
       updateNextButton();
       els.singleNote.textContent = `已提取 ${workId}（${item.page_count} 页）。`;
+      state.singleId = workId;
+      els.singleRawRow.hidden = false;
       openBrowseViewer(item);
     } catch (err) {
       els.singleNote.textContent = err.message;
@@ -1620,6 +1643,184 @@
       if (ev.key === 'Enter') {
         ev.preventDefault();
         extractSingleWork();
+      }
+    });
+  }
+
+  /* ── 数据查看弹窗（作品原数据 / 数据残留共用）────── */
+
+  function closeRawDialog() {
+    if (!els.rawDialog) return;
+    if (typeof els.rawDialog.close === 'function') els.rawDialog.close();
+    else els.rawDialog.removeAttribute('open');
+  }
+
+  function fillJsonDialog(title, hint, text) {
+    if (els.rawDialogTitle) els.rawDialogTitle.textContent = title;
+    if (els.rawDialogHint) els.rawDialogHint.textContent = hint || '';
+    if (els.rawJson) els.rawJson.textContent = text || '';
+  }
+
+  function openJsonDialog(title, hint, text) {
+    if (!els.rawDialog) return;
+    fillJsonDialog(title, hint, text);
+    if (typeof els.rawDialog.showModal === 'function') {
+      if (!els.rawDialog.open) els.rawDialog.showModal();
+    } else {
+      els.rawDialog.setAttribute('open', '');
+    }
+  }
+
+  async function showSingleRawData() {
+    const workId = state.singleId || 0;
+    if (!workId) {
+      showToast('先提取一个作品，再看原数据', 'error');
+      return;
+    }
+    const hint = `作品 ${workId}：Pixiv /v1/illust/detail 原样返回，可直接复制。`;
+    openJsonDialog('作品原数据', hint, '正在读取…');
+    els.singleRawBtn.disabled = true;
+    try {
+      const data = await api(`/api/illust/${workId}/raw`);
+      const raw = data && data.data ? data.data : data;
+      fillJsonDialog('作品原数据', hint, JSON.stringify(raw, null, 2));
+    } catch (err) {
+      closeRawDialog();
+      els.singleNote.textContent = `读取原数据失败：${err.message}`;
+      els.singleNote.dataset.tone = 'error';
+      showToast(err.message, 'error');
+    } finally {
+      els.singleRawBtn.disabled = false;
+    }
+  }
+
+  function showResidueData(item, verdict) {
+    if (!item) return;
+    if (!verdict || !verdict.ok) {
+      showToast('先扫描第一页残留，再看完整数据', 'error');
+      return;
+    }
+    const detail = verdict.detail || {};
+    const fields = detail.fields || {};
+    const fieldKeys = Object.keys(fields);
+    const markers = (Array.isArray(detail.markers) && detail.markers.length
+      ? detail.markers
+      : verdict.markers) || [];
+    const evidence = detail.evidence || verdict.evidence || '';
+    const exposure = detail.exposure || {};
+
+    els.residueHint.textContent = `作品 ${item.id}《${(item.title || '').slice(0, 40)}》`
+      + ` · 第一页 · ${Number(item.page_count) || 1} 页`;
+    els.residueExposure.textContent = '';
+    if (exposure.summary) {
+      els.residueExposure.dataset.level = exposure.level || '';
+      els.residueExposure.textContent = `暴露情况（${exposure.level || '?'}）：${exposure.summary}`;
+    } else {
+      delete els.residueExposure.dataset.level;
+      els.residueExposure.textContent = verdict.ai
+        ? `第一页检出残留：${markers.join('、') || '生成参数'}`
+        : '第一页没有发现残留元数据';
+    }
+
+    const cleaned = Array.from(new Set(fieldKeys.map((key) => String(key).replace(
+      /^\d+_p\d+\.(?:jpg|jpeg|png|webp|gif):/i,
+      '',
+    ))));
+    els.residueKeys.textContent = '';
+    const keyLabel = document.createElement('strong');
+    keyLabel.textContent = '命中字段 ';
+    const keyText = cleaned.length
+      ? `${cleaned.slice(0, 3).join('、')}${cleaned.length > 3 ? ` 等 ${cleaned.length} 个字段` : ''}`
+      : (verdict.ai ? (markers.join('、') || '已检测到元数据') : '没有命中字段');
+    els.residueKeys.append(keyLabel, document.createTextNode(keyText));
+
+    els.residueEvidence.hidden = !evidence;
+    els.residueEvidence.textContent = evidence;
+    els.residueDetailsSummary.textContent = `展开暴露的数据（${fieldKeys.length} 个字段）`;
+    els.residueFields.textContent = '';
+    renderHitExposure(els.residueFields, { fields });
+    els.residueDetails.open = fieldKeys.length > 0;
+    els.residuePixivLink.href = `https://www.pixiv.net/artworks/${item.id}`;
+
+    state.residuePayload = {
+      id: item.id,
+      title: item.title || '',
+      author: (item.author && item.author.name) || '',
+      scan: {
+        ai: Boolean(verdict.ai),
+        bytes: verdict.bytes,
+        damaged: Boolean(verdict.damaged),
+        field_count: verdict.field_count,
+        markers,
+        evidence,
+        detail,
+      },
+    };
+    if (els.residueDialog) {
+      if (typeof els.residueDialog.showModal === 'function') {
+        if (!els.residueDialog.open) els.residueDialog.showModal();
+      } else {
+        els.residueDialog.setAttribute('open', '');
+      }
+    }
+  }
+
+  function bindResidueDialog() {
+    if (!els.residueDialog) return;
+    const close = () => {
+      if (typeof els.residueDialog.close === 'function') els.residueDialog.close();
+      else els.residueDialog.removeAttribute('open');
+    };
+    els.residueDialogClose.addEventListener('click', close);
+    els.residueDialog.addEventListener('click', (ev) => {
+      if (ev.target === els.residueDialog) close();
+    });
+    els.residueCopyBtn.addEventListener('click', async () => {
+      if (!state.residuePayload) return;
+      try {
+        await navigator.clipboard.writeText(JSON.stringify(state.residuePayload, null, 2));
+        showToast('数据残留已复制');
+      } catch {
+        showToast('复制失败，浏览器不允许访问剪贴板', 'error');
+      }
+    });
+  }
+
+  function bindResidueBadge(badge, item, verdict, focusable = true) {
+    badge.classList.add('is-clickable');
+    badge.title = verdict.ai
+      ? '点击查看完整数据残留'
+      : '点击查看元数据明细';
+    badge.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      showResidueData(item, verdict);
+    });
+    if (!focusable) return;
+    badge.setAttribute('role', 'button');
+    badge.tabIndex = 0;
+    badge.addEventListener('keydown', (ev) => {
+      if (ev.key !== 'Enter' && ev.key !== ' ') return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      showResidueData(item, verdict);
+    });
+  }
+
+  function bindRawDialog() {
+    if (!els.rawDialog || !els.singleRawBtn) return;
+    els.singleRawBtn.addEventListener('click', showSingleRawData);
+    els.rawDialogClose.addEventListener('click', closeRawDialog);
+    els.rawDialog.addEventListener('click', (ev) => {
+      if (ev.target === els.rawDialog) closeRawDialog();
+    });
+    els.rawCopyBtn.addEventListener('click', async () => {
+      const text = els.rawJson.textContent || '';
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast('原数据已复制');
+      } catch {
+        showToast('复制失败，浏览器不允许访问剪贴板', 'error');
       }
     });
   }
@@ -4808,11 +5009,11 @@
     } else if (verdict.ai) {
       badge.className = 'browse-badge is-ai';
       badge.textContent = '有数据残留';
-      badge.title = (verdict.markers || []).join(' · ') || '第一页检出元数据残留';
+      bindResidueBadge(badge, item, verdict, false);
     } else {
       badge.className = 'browse-badge is-clean';
       badge.textContent = '无残留';
-      badge.title = '第一页没有发现元数据残留';
+      bindResidueBadge(badge, item, verdict, false);
     }
     return badge;
   }
@@ -5606,6 +5807,12 @@
       });
       els.bdVerdict.appendChild(wrap);
     }
+    const viewBtn = document.createElement('button');
+    viewBtn.type = 'button';
+    viewBtn.className = 'btn btn-quiet btn-sm';
+    viewBtn.textContent = '查看完整数据';
+    viewBtn.addEventListener('click', () => showResidueData(item, verdict));
+    els.bdVerdict.appendChild(viewBtn);
   }
 
   /* ── 动作：加入列表 / 下载 / 复制 ───────────────── */
@@ -6646,7 +6853,7 @@
       const badge = document.createElement('span');
       badge.className = 'residue-badge';
       badge.textContent = '有数据残留';
-      badge.title = verdict.evidence || '检测到生成参数残留';
+      bindResidueBadge(badge, item, verdict);
       thumbWrap.appendChild(badge);
     }
     const score = document.createElement('span');
@@ -7843,6 +8050,8 @@
     bindBrowseWindow();
     bindInputFolder();
     bindSingleExtract();
+    bindRawDialog();
+    bindResidueDialog();
     if (els.installDepsBtn) els.installDepsBtn.addEventListener('click', installMissingDeps);
     if (els.recheckDepsBtn) els.recheckDepsBtn.addEventListener('click', loadCapabilities);
     bindTagInput();
