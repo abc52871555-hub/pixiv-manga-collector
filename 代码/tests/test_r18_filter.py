@@ -67,6 +67,25 @@ class RankingClient(MixedClient):
         return {"illusts": [make_illust(402, 0)]}
 
 
+class DetailClient:
+    """给 preview_by_ids 用的假详情客户端：601 是 R-18，602 是全年龄。"""
+
+    refresh_token = "fake"
+
+    def illust_detail(self, work_id, budget=None):
+        return make_illust(int(work_id), 1 if int(work_id) == 601 else 0)
+
+
+class FakeScanClient:
+    """给 AI 扫描确认列表用的假客户端：1 是 AI 作品，2 不是。"""
+
+    refresh_token = "fake"
+
+    def illust_detail(self, work_id, budget=None):
+        tags = ["AI生成"] if int(work_id) == 1 else ["風景"]
+        return make_illust(int(work_id), 0, tags=tags)
+
+
 class R18FilterTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -172,6 +191,59 @@ class R18FilterTest(unittest.TestCase):
         payload = {"source": "ranking", "ranking_mode": "week", "limit": 20, "pages": 1}
         server.preview_by_browse(client, payload, FakeBudget(), [])
         self.assertEqual(client.modes[0], "week")
+
+    # -- 手动 ID 统一走筛选 -------------------------------------------------
+
+    def test_ids_respect_filters(self):
+        data = server.preview_by_ids(DetailClient(), {"ids": [601, 602]}, FakeBudget(), [])
+        self.assertEqual([item["id"] for item in data["items"]], [602])
+        self.assertEqual(data["filtered"][0]["id"], 601)
+        data2 = server.preview_by_ids(
+            DetailClient(), {"ids": [601, 602], "r18": True}, FakeBudget(), []
+        )
+        self.assertEqual({item["id"] for item in data2["items"]}, {601, 602})
+
+    def test_ids_respect_blocked_authors(self):
+        data = server.preview_by_ids(
+            DetailClient(), {"ids": [602], "blocked_author_ids": [7]}, FakeBudget(), []
+        )
+        self.assertEqual(data["items"], [])
+        self.assertEqual(data["filtered"][0]["id"], 602)
+
+    def test_scan_config_carries_seeds_and_blocks(self):
+        cfg = server.normalize_scan_config({
+            "mode": "tag", "tags": ["x"], "seed_ids": [11, 12], "blocked_author_ids": [7],
+        })
+        self.assertEqual(cfg["seed_ids"], [11, 12])
+        self.assertEqual(cfg["blocked_author_ids"], [7])
+
+    def test_scan_seed_queue_uses_confirmed_items(self):
+        old_client = server.STATE.client
+        server.STATE.client = FakeScanClient()
+        try:
+            job = server.ScanJob("t", {
+                "batch_size": 5, "r18": False, "exclude_r18g": True, "seed_ids": [1, 2],
+            })
+            batch = []
+            job._drain_seed_queue(batch)
+            self.assertEqual([item["id"] for item in batch], [1])
+            self.assertEqual(job._seed_queue, [])
+        finally:
+            server.STATE.client = old_client
+
+    def test_scan_seed_queue_respects_blocked(self):
+        old_client = server.STATE.client
+        server.STATE.client = FakeScanClient()
+        try:
+            job = server.ScanJob("t2", {
+                "batch_size": 5, "r18": False, "exclude_r18g": True,
+                "seed_ids": [1], "blocked_author_ids": [7],
+            })
+            batch = []
+            job._drain_seed_queue(batch)
+            self.assertEqual(batch, [])
+        finally:
+            server.STATE.client = old_client
 
 
 if __name__ == "__main__":

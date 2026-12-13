@@ -1468,8 +1468,29 @@ def build_pages(illust):
     return pages
 
 
-def passes_filters(illust, r18, work_type, min_bookmarks, r18_only=False, exclude_r18g=False):
-    """统一的预览过滤：R18（不含/包含/仅）/ R-18G / 作品类型 / 最少收藏数。"""
+
+def parse_blocked_author_ids(payload):
+    """从前端传来的拉黑名单里取出作者 ID 集合。"""
+    value = (payload or {}).get("blocked_author_ids")
+    result = set()
+    if isinstance(value, (list, tuple, set)):
+        for item in value:
+            try:
+                author_id = int(item)
+            except (TypeError, ValueError):
+                continue
+            if author_id > 0:
+                result.add(author_id)
+    return result
+
+
+def passes_filters(illust, r18, work_type, min_bookmarks, r18_only=False, exclude_r18g=False,
+                   blocked_authors=None):
+    """统一的预览过滤：R18（不含/包含/仅）/ R-18G / 拉黑作者 / 作品类型 / 最少收藏数。"""
+    if blocked_authors:
+        author_id = _int(get(get(illust, "user", default={}) or {}, "id", default=0))
+        if author_id and author_id in blocked_authors:
+            return False
     if exclude_r18g and is_r18g_work(illust):
         return False
     x_restrict = _int(get(illust, "x_restrict", "xRestrict", default=0))
@@ -1680,6 +1701,7 @@ def preview_by_tag(client, payload, budget, warnings):
     r18 = _bool(payload.get("r18"), False)
     r18_only = _bool(payload.get("r18_only"), False)
     exclude_r18g = _bool(payload.get("exclude_r18g"), True)
+    blocked_authors = parse_blocked_author_ids(payload)
     work_type = str(payload.get("work_type") or "all").lower()
     sort_key = str(payload.get("sort") or "date").lower()
     sort = "popular_desc" if sort_key.startswith("popular") else "date_desc"
@@ -1785,7 +1807,7 @@ def preview_by_tag(client, payload, budget, warnings):
     requested_lower = {t.lower() for t in tags}
     items = []
     for illust in unique:
-        if not passes_filters(illust, r18, work_type, min_bookmarks, r18_only, exclude_r18g):
+        if not passes_filters(illust, r18, work_type, min_bookmarks, r18_only, exclude_r18g, blocked_authors):
             continue
         bookmarks = _int(get(illust, "total_bookmarks", "totalBookmarks", default=0))
         # score 归一化到 0~1：收藏越多越靠前，但保留基础分避免全为 0
@@ -1850,6 +1872,7 @@ def preview_by_user(client, payload, budget, warnings):
     r18 = _bool(payload.get("r18"), False)
     r18_only = _bool(payload.get("r18_only"), False)
     exclude_r18g = _bool(payload.get("exclude_r18g"), True)
+    blocked_authors = parse_blocked_author_ids(payload)
     work_type = str(payload.get("work_type") or "all").lower()
     limit = _clamp_int(payload.get("limit"), 1, 100, 20)
     min_bookmarks = max(0, _int(payload.get("min_bookmarks"), 0))
@@ -1899,7 +1922,7 @@ def preview_by_user(client, payload, budget, warnings):
     downloaded_ids = scan_downloaded_ids()
     items = []
     for illust in unique:
-        if not passes_filters(illust, r18, work_type, min_bookmarks, r18_only, exclude_r18g):
+        if not passes_filters(illust, r18, work_type, min_bookmarks, r18_only, exclude_r18g, blocked_authors):
             continue
         item = build_item(illust, [], 1.0, downloaded_ids)
         if skip_existing and item["already_downloaded"]:
@@ -2040,6 +2063,7 @@ def preview_by_browse(client, payload, budget, warnings):
     r18 = _bool(payload.get("r18"), False)
     r18_only = _bool(payload.get("r18_only"), False)
     exclude_r18g = _bool(payload.get("exclude_r18g"), True)
+    blocked_authors = parse_blocked_author_ids(payload)
     work_type = str(payload.get("work_type") or "all").lower()
     limit = _clamp_int(payload.get("limit"), 1, 100, 20)
     min_bookmarks = max(0, _int(payload.get("min_bookmarks"), 0))
@@ -2137,7 +2161,7 @@ def preview_by_browse(client, payload, budget, warnings):
     downloaded_ids = scan_downloaded_ids()
     items = []
     for illust in raw_illusts:
-        if not passes_filters(illust, r18, work_type, min_bookmarks, r18_only, exclude_r18g):
+        if not passes_filters(illust, r18, work_type, min_bookmarks, r18_only, exclude_r18g, blocked_authors):
             continue
         item = build_item(illust, [], 1.0, downloaded_ids)
         if skip_existing and item["already_downloaded"]:
@@ -2522,28 +2546,41 @@ def preview_by_ids(client, payload, budget, warnings):
     if not ids:
         raise PixivError("请提供至少一个作品 ID", 400)
     skip_existing = _bool(payload.get("skip_existing"), False)
+    r18 = _bool(payload.get("r18"), False)
+    r18_only = _bool(payload.get("r18_only"), False)
+    exclude_r18g = _bool(payload.get("exclude_r18g"), True)
+    blocked_authors = parse_blocked_author_ids(payload)
+    work_type = str(payload.get("work_type") or "all").lower()
+    min_bookmarks = max(0, _int(payload.get("min_bookmarks"), 0))
     downloaded_ids = scan_downloaded_ids()
     items = []
     errors = []
+    filtered = []
     for work_id in ids:
         if budget.left() <= 0:
-            warnings.append(f"API 调用次数达到上限，剩余 {len(ids) - len(items) - len(errors)} 个 ID 未获取")
+            warnings.append(f"API 调用次数达到上限，剩余 {len(ids) - len(items) - len(errors) - len(filtered)} 个 ID 未获取")
             break
         try:
             detail = client.illust_detail(work_id, budget=budget)
         except PixivError as exc:
             errors.append({"id": work_id, "message": exc.message})
             continue
+        if not passes_filters(detail, r18, work_type, min_bookmarks, r18_only, exclude_r18g, blocked_authors):
+            filtered.append({"id": work_id, "reason": "不符合当前筛选（R-18 / R-18G / 拉黑作者 / 类型 / 收藏数）"})
+            continue
         item = build_item(detail, [], 1.0, downloaded_ids)
         if skip_existing and item["already_downloaded"]:
             continue
         items.append(item)
+    if filtered:
+        warnings.append(f"{len(filtered)} 个作品被当前筛选排除")
     if errors:
         warnings.append(f"{len(errors)} 个作品 ID 获取失败")
     return {
         "mode": "ids",
         "items": items,
         "errors": errors,
+        "filtered": filtered,
         "seed": {"tags": [], "ids": ids, "warnings": []},
         "candidates": len(ids),
         "next_cursor": "",
@@ -2568,6 +2605,7 @@ def preview_by_similar(client, payload, budget, warnings):
     r18 = _bool(payload.get("r18"), False)
     r18_only = _bool(payload.get("r18_only"), False)
     exclude_r18g = _bool(payload.get("exclude_r18g"), True)
+    blocked_authors = parse_blocked_author_ids(payload)
     work_type = str(payload.get("work_type") or "all").lower()
     limit = _clamp_int(payload.get("limit"), 1, 100, 20)
     min_bookmarks = max(0, _int(payload.get("min_bookmarks"), 0))
@@ -2688,7 +2726,7 @@ def preview_by_similar(client, payload, budget, warnings):
     items = []
     for work_id, entry in candidates.items():
         illust = entry["illust"]
-        if not passes_filters(illust, r18, work_type, min_bookmarks, r18_only, exclude_r18g):
+        if not passes_filters(illust, r18, work_type, min_bookmarks, r18_only, exclude_r18g, blocked_authors):
             continue
         candidate_tags = illust_tags(illust)
         matched = [t for t in candidate_tags if t in tag_weights]
@@ -2789,7 +2827,8 @@ class RelatedCrawl:
             self.frontier.append((candidate_id, layer + 1))
             if passes_filters(illust, self.config["r18"], self.config["work_type"],
                               self.config["min_bookmarks"],
-                              exclude_r18g=self.config.get("exclude_r18g", True)):
+                              exclude_r18g=self.config.get("exclude_r18g", True),
+                              blocked_authors=set(self.config.get("blocked_author_ids") or [])):
                 self.pending.append((illust, layer + 1, candidate_id))
 
     def _take_pending(self, count, items, downloaded_ids):
@@ -2861,6 +2900,8 @@ def normalize_related_config(payload):
         "exclude_ids": parse_ids(payload.get("exclude_ids"))[:500],
         "r18": _bool(payload.get("r18"), False),
         "exclude_r18g": _bool(payload.get("exclude_r18g"), True),
+        "blocked_author_ids": sorted(parse_blocked_author_ids(payload)),
+        "seed_ids": parse_ids(payload.get("seed_ids"))[:50],
         "work_type": work_type,
         "min_bookmarks": max(0, _int(payload.get("min_bookmarks"), 0)),
         "batch_size": _clamp_int(payload.get("batch_size"), 1, 50, 20),
@@ -3843,6 +3884,16 @@ class ScanJob:
         self.empty_rounds = 0
         self.seen_ids = set()
         self.seed_ids = set(config.get("ids") or [])
+        # 确认弹窗里用户看到的那批作品：先扫它们，再继续按方向收集
+        self._seed_queue = []
+        for raw_id in config.get("seed_ids") or []:
+            try:
+                seed_id = int(raw_id)
+            except (TypeError, ValueError):
+                continue
+            if seed_id > 0 and seed_id not in self._seed_queue:
+                self._seed_queue.append(seed_id)
+        self.seed_ids.update(self._seed_queue)
         self.current_batch = []
         self.downloader = None
         self.batches = []
@@ -4164,6 +4215,7 @@ class ScanJob:
             str(self.config.get("work_type") or "all"),
             int(self.config.get("min_bookmarks") or 0),
             exclude_r18g=bool(self.config.get("exclude_r18g", True)),
+            blocked_authors=set(self.config.get("blocked_author_ids") or []),
         ):
             return
         self._pool_ids.add(work_id)
@@ -4176,6 +4228,8 @@ class ScanJob:
             seed_ids = list(self.config.get("ids") or [])[:10]
             crawl_config = {
                 "r18": bool(self.config.get("r18")),
+                "exclude_r18g": bool(self.config.get("exclude_r18g", True)),
+                "blocked_author_ids": list(self.config.get("blocked_author_ids") or []),
                 "work_type": str(self.config.get("work_type") or "all"),
                 "min_bookmarks": int(self.config.get("min_bookmarks") or 0),
                 "batch_size": self.batch_size,
@@ -4224,6 +4278,32 @@ class ScanJob:
 
     # -- 发现 --------------------------------------------------------------
 
+    def _drain_seed_queue(self, batch):
+        """先把确认弹窗里的作品放进第一批，保证用户看到的和实际扫描的一致。"""
+        while self._seed_queue and len(batch) < self.batch_size and not self.cancel_event.is_set():
+            work_id = self._seed_queue.pop(0)
+            if work_id in self.seen_ids:
+                continue
+            try:
+                detail = STATE.client.illust_detail(work_id)
+            except PixivError as exc:
+                self._log("warn", f"确认列表里的作品 {work_id} 获取失败：{exc}")
+                continue
+            if not is_ai_work(detail):
+                self._log("info", f"确认列表里的作品 {work_id} 不是 AI 作品，已跳过")
+                continue
+            if not passes_filters(
+                detail,
+                bool(self.config.get("r18")),
+                str(self.config.get("work_type") or "all"),
+                int(self.config.get("min_bookmarks") or 0),
+                exclude_r18g=bool(self.config.get("exclude_r18g", True)),
+                blocked_authors=set(self.config.get("blocked_author_ids") or []),
+            ):
+                continue
+            self.seen_ids.add(work_id)
+            batch.append(detail)
+
     def _drain_pool(self, batch):
         while self._pool and len(batch) < self.batch_size:
             illust = self._pool.pop(0)
@@ -4266,6 +4346,9 @@ class ScanJob:
         batch = []
         if self.config.get("mode") == "related":
             return self._discover_related_batch(batch)
+        self._drain_seed_queue(batch)
+        if len(batch) >= self.batch_size:
+            return batch
         self._drain_pool(batch)
         attempts = 0
         max_attempts = max(10, self.batch_size * 2)
@@ -4751,6 +4834,8 @@ def normalize_scan_config(payload):
         "ids": ids,
         "r18": _bool(payload.get("r18"), False),
         "exclude_r18g": _bool(payload.get("exclude_r18g"), True),
+        "blocked_author_ids": sorted(parse_blocked_author_ids(payload)),
+        "seed_ids": parse_ids(payload.get("seed_ids"))[:50],
         "work_type": work_type,
         "min_bookmarks": max(0, _int(payload.get("min_bookmarks"), 0)),
         "seed_tag_limit": _clamp_int(payload.get("seed_tag_limit"), 1, 12, 6),

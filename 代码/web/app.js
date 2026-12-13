@@ -426,6 +426,7 @@
       hitDetails: new Map(),
       pendingConfig: null,
       pendingItems: [],
+      pendingIds: [],
     },
   };
 
@@ -449,6 +450,10 @@
   }
 
   /** 三态转成后端参数：不含 / 包含 / 仅 R-18，并带上 R-18G 排除 */
+  function blockedAuthorPayload() {
+    return { blocked_author_ids: Array.from(state.blockedAuthorIds) };
+  }
+
   function r18Payload() {
     const mode = r18Mode();
     return {
@@ -1328,11 +1333,25 @@
     try {
       const data = await api('/api/preview', {
         method: 'POST',
-        body: { mode: 'ids', ids: [workId], skip_existing: false },
+        body: {
+          mode: 'ids',
+          ids: [workId],
+          skip_existing: false,
+          ...r18Payload(),
+          ...blockedAuthorPayload(),
+          work_type: getWorkType(),
+          min_bookmarks: Math.max(0, Number(els.bookmarkInput.value) || 0),
+        },
       });
       const items = Array.isArray(data.items) ? data.items : [];
       const errors = Array.isArray(data.errors) ? data.errors : [];
+      const filtered = Array.isArray(data.filtered) ? data.filtered : [];
       if (!items.length) {
+        if (filtered.some((entry) => Number(entry.id) === workId)) {
+          els.singleNote.textContent = `作品 ${workId} 不符合当前筛选（R-18 / R-18G / 拉黑作者 / 类型 / 收藏数），可在左栏调整筛选后再试。`;
+          els.singleNote.dataset.tone = 'error';
+          return;
+        }
         const reason = errors.length ? errors[0].message : '没有取到';
         els.singleNote.textContent = `作品 ${workId} 没有取到：${reason}`;
         els.singleNote.dataset.tone = 'error';
@@ -3714,6 +3733,7 @@
       ids: (state.mode === 'similar' || state.mode === 'related') ? state.ids : [],
       user_id: isUser ? authorIdFromInput() : 0,
       ...r18Payload(),
+      ...blockedAuthorPayload(),
       work_type: getWorkType(),
       sort: els.sortSelect.value,
       limit: Number(els.limitSelect.value),
@@ -3892,6 +3912,7 @@
     return {
       ids: state.ids,
       ...r18Payload(),
+      ...blockedAuthorPayload(),
       work_type: getWorkType(),
       min_bookmarks: Math.max(0, Number(els.bookmarkInput.value) || 0),
       batch_size: Number(els.relatedBatch.value) || 20,
@@ -4118,6 +4139,7 @@
         autoScan: true,
         scanQueue: [],
         scanWorker: false,
+        paused: false,
         bookmarked: {},
         followed: {},
       };
@@ -4136,6 +4158,9 @@
       renderBrowseFeed();
       updateBrowseScanUi();
     }
+    // 之前关窗时暂停的自动扫描，重新打开继续
+    browse.paused = false;
+    scheduleAutoScan();
     // 之前开的下载还在跑：把进度条接回来
     if (browse.jobId) {
       setBrowseJobBar(true);
@@ -4147,6 +4172,10 @@
     if (!els.browseWindow) return;
     els.browseWindow.hidden = true;
     document.body.classList.remove('browse-open');
+    // 关窗即暂停自动扫描：队列保留，重新打开时继续，不在后台偷跑
+    const closedBrowse = browseState();
+    closedBrowse.paused = true;
+    setBrowseScanStatus(closedBrowse.scanQueue.length ? '已暂停自动扫描（重新打开逛逛继续）' : '');
     hideBrowseMenu();
     closeBrowseDetail();
     closeBrowseViewer();
@@ -4289,6 +4318,7 @@
           r18: browse.r18Mode !== 'no',
           r18_only: browse.r18Mode === 'only',
           exclude_r18g: excludeR18GEnabled(),
+          ...blockedAuthorPayload(),
           cursor: reset ? '' : browse.cursor,
         },
       });
@@ -4824,6 +4854,10 @@
           browse.scanQueue = [];
           break;
         }
+        if (browse.paused) {
+          setBrowseScanStatus('自动扫描已暂停（重新打开逛逛继续）');
+          break;
+        }
         if (browse.scanBusy) {
           // 手动扫描在跑，让路，等它结束
           await new Promise((resolve) => setTimeout(resolve, 800));
@@ -4868,6 +4902,7 @@
       localStorage.setItem('pixiv-browse-autoscan', browse.autoScan ? '1' : '0');
     } catch { /* 隐私模式忽略 */ }
     if (browse.autoScan) {
+      browse.paused = false;
       scheduleAutoScan();
     } else {
       browse.scanQueue = [];
@@ -5782,8 +5817,15 @@
     try {
       const data = await api('/api/preview', {
         method: 'POST',
-        // 明确指定了就一定要看到：不受「跳过已下载」影响
-        body: { mode: 'ids', ids, skip_existing: false },
+        body: {
+          mode: 'ids',
+          ids,
+          skip_existing: false,
+          ...r18Payload(),
+          ...blockedAuthorPayload(),
+          work_type: getWorkType(),
+          min_bookmarks: Math.max(0, Number(els.bookmarkInput.value) || 0),
+        },
       });
       const items = Array.isArray(data.items) ? data.items : [];
       const errors = Array.isArray(data.errors) ? data.errors : [];
@@ -5802,9 +5844,12 @@
       const failed = errors.length
         ? `，${errors.length} 个读取失败：${errors.map((e) => `${e.id}（${e.message}）`).join('；')}`
         : '';
+      const excluded = Array.isArray(data.filtered) && data.filtered.length
+        ? `，${data.filtered.length} 个不符合当前筛选`
+        : '';
       const summary = items.length
-        ? `只取到 ${items.length} 个作品${failed}。左键点图片选中，${rightClickHint()}。`
-        : `没有取到作品${failed}`;
+        ? `只取到 ${items.length} 个作品${failed}${excluded}。左键点图片选中，${rightClickHint()}。`
+        : `没有取到作品${failed}${excluded}`;
       state.resultSummaryText = summary;
       els.resultSummary.textContent = summary;
       setScanState(summary, items.length ? 'ok' : 'error');
@@ -5832,6 +5877,9 @@
       state.scan.id = null;
       state.scan.view = false;
       state.scan.snapshot = null;
+      const stopBrowse = browseState();
+      stopBrowse.scanQueue = [];
+      stopBrowse.paused = true;
       clearTimeout(state.pollTimer);
       clearTimeout(state.scan.timer);
       els.dock.dataset.state = 'idle';
@@ -6428,6 +6476,8 @@
       tags: payload.tags,
       ids: payload.ids,
       r18: payload.r18,
+      exclude_r18g: excludeR18GEnabled(),
+      blocked_author_ids: Array.from(state.blockedAuthorIds),
       work_type: payload.work_type,
       min_bookmarks: payload.min_bookmarks,
       seed_tag_limit: payload.seed_tag_limit,
@@ -6491,6 +6541,7 @@
     if (els.scanConfirm && els.scanConfirm.open) els.scanConfirm.close();
     state.scan.pendingConfig = null;
     state.scan.pendingItems = [];
+    state.scan.pendingIds = [];
   }
 
   function renderScanConfirm(items) {
@@ -6525,6 +6576,12 @@
       showToast('请先连接账号再开启 AI 扫描', 'error');
       return;
     }
+    if (state.mode === 'related' || state.mode === 'user') {
+      els.aiScanToggle.checked = false;
+      setScanStatus('AI 扫描只支持「按标签」和「按作品找相似」两个方向', 'error');
+      showToast('按作者 / 相关推荐方向请用结果工具栏的扫描，AI 扫描请切到标签或找相似', 'error');
+      return;
+    }
     if (state.mode === 'tag' && !state.tags.length) {
       els.aiScanToggle.checked = false;
       setScanStatus('请先添加标签', 'error');
@@ -6532,7 +6589,7 @@
       els.tagInput.focus();
       return;
     }
-    if ((state.mode === 'similar' || state.mode === 'related') && !state.ids.length) {
+    if (state.mode === 'similar' && !state.ids.length) {
       els.aiScanToggle.checked = false;
       setScanStatus('请先填写种子作品 ID', 'error');
       showToast('请先填写至少一个作品 ID', 'error');
@@ -6556,6 +6613,7 @@
       }
       state.scan.pendingConfig = config;
       state.scan.pendingItems = items;
+      state.scan.pendingIds = items.map((item) => Number(item.id)).filter(Boolean);
       renderScanConfirm(items);
       if (els.scanConfirm) els.scanConfirm.showModal();
       setScanStatus(`待确认：将扫描 ${items.length} 个作品`);
@@ -7286,7 +7344,9 @@
     }
     if (els.scanConfirmStart) {
       els.scanConfirmStart.addEventListener('click', () => {
-        const config = state.scan.pendingConfig;
+        const config = state.scan.pendingConfig
+          ? { ...state.scan.pendingConfig, seed_ids: state.scan.pendingIds.slice() }
+          : null;
         closeScanConfirm();
         if (config) startAiScan(config);
       });

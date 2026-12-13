@@ -108,6 +108,16 @@ class UiAssetsTest(unittest.TestCase):
         self.assertIn("BROWSE_MENU_DEFS", self.js)
         self.assertIn("MAIN_MENU_DEFS", self.js)
 
+    def test_p0_consistency(self):
+        # 拉黑/筛选要同时作用到后端
+        self.assertIn("blockedAuthorPayload", self.js)
+        self.assertIn("blocked_author_ids", self.js)
+        # AI 扫描确认列表要变成实际第一批
+        self.assertIn("seed_ids", self.js)
+        self.assertIn("pendingIds", self.js)
+        # 逛逛关窗暂停
+        self.assertIn("paused", self.js)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
