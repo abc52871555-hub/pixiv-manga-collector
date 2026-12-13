@@ -91,6 +91,21 @@ class UiAssetsTest(unittest.TestCase):
         self.assertIn("prepareAiScan", self.js)
         self.assertIn("dropBlockedAuthors", self.js)
 
+    def test_app_settings_panel(self):
+        self.assertIn('id="settingsBtn"', self.html)
+        self.assertIn('id="appSettings"', self.html)
+        self.assertIn('id="menuPrefsBrowse"', self.html)
+        self.assertIn('id="menuPrefsMain"', self.html)
+        # 账号 / 背景不再用顶栏弹层
+        self.assertNotIn('id="accountPop"', self.html)
+        self.assertNotIn('id="bgBtn"', self.html)
+        self.assertIn("pixiv-context-menus", self.js)
+        self.assertIn("addWorkIdToGrab", self.js)
+        self.assertIn("addWorkTagsToGrab", self.js)
+        # 两个菜单分别定义
+        self.assertIn("BROWSE_MENU_DEFS", self.js)
+        self.assertIn("MAIN_MENU_DEFS", self.js)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

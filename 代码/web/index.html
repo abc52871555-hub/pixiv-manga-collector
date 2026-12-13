@@ -23,94 +23,15 @@
   </div>
   <div class="topbar-right">
     <div class="account-wrap" id="accountWrap">
-      <button class="account" id="account" type="button" data-state="offline"
-              aria-expanded="false" aria-controls="accountPop" title="账号与通行密钥（点一下展开）">
+      <button class="account" id="account" type="button" data-state="offline" title="账号状态（点一下打开设置）">
         <span class="account-label">账号</span>
         <span class="account-name" id="accountName">未连接</span>
-        <svg class="account-caret" viewBox="0 0 20 20" aria-hidden="true"><path d="m6 8 4 4 4-4"/></svg>
       </button>
-      <div class="account-pop" id="accountPop" hidden>
-        <div class="account-pop-head">
-          <h2>通行密钥</h2>
-          <span class="hint" id="keySource">读取中</span>
-        </div>
-        <p class="field-note" id="accountPopHint">有密钥文件时启动会自动连接，通常不用手动点。</p>
-        <div class="field">
-          <label for="tokenInput">Refresh token</label>
-          <div class="input-row">
-            <input id="tokenInput" type="password" autocomplete="off" spellcheck="false" placeholder="填入 Pixiv refresh_token">
-            <button class="icon-btn" id="toggleToken" type="button" aria-label="显示或隐藏密钥" title="显示或隐藏">
-              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.5 10S5.5 4.8 10 4.8 17.5 10 17.5 10 14.5 15.2 10 15.2 2.5 10 2.5 10Z"/><circle cx="10" cy="10" r="2.6"/></svg>
-            </button>
-          </div>
-        </div>
-        <div class="row-between">
-          <label class="check">
-            <input type="checkbox" id="rememberKey">
-            <span class="check-box" aria-hidden="true"></span>
-            <span>记住到本程序目录</span>
-          </label>
-          <button class="btn btn-primary" id="connectBtn" type="button">连接账号</button>
-        </div>
-        <div class="key-foot">
-          <p class="field-note" id="connectNote">密钥仅保存在本机，不会上传到任何第三方。</p>
-          <button class="btn btn-quiet btn-sm" id="extractKeyBtn" type="button">
-            <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="7" cy="10" r="3.5"/><path d="M10.5 10H17"/><path d="M14 10v2.5"/><path d="M16.5 10v2"/></svg>
-            提取通行密钥
-          </button>
-        </div>
-      </div>
     </div>
-    <div class="font-picker" id="fontWrap">
-      <button class="font-select" id="fontBtn" type="button" aria-expanded="false" aria-controls="fontMenu" title="选择界面字体">
-        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 15.5 8.2 4.5h1.4L13.8 15.5"/><path d="M5.9 11.4h6"/><path d="M15 8.6c1.2 0 2 .6 2 1.6v5.3"/></svg>
-        <span id="fontLabel">默认字体</span>
-        <svg class="font-caret" viewBox="0 0 20 20" aria-hidden="true"><path d="m6 8 4 4 4-4"/></svg>
-      </button>
-      <div class="font-menu" id="fontMenu" role="menu" hidden>
-        <button type="button" role="menuitem" data-font="default" class="is-active">默认字体</button>
-        <button type="button" role="menuitem" data-font="kuaile">可爱体</button>
-      </div>
-    </div>
-    <div class="bg-wrap" id="bgWrap">
-      <button class="btn btn-quiet" id="bgBtn" type="button" title="背景图与界面透明度" aria-expanded="false" aria-controls="bgPop">
-        <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="4" width="14" height="12" rx="2"/><circle cx="7.5" cy="8" r="1.4"/><path d="m4.5 15 4-4.2 3 2.6 2.4-2.2 3.1 3.8"/></svg>
-        背景
-      </button>
-      <div class="bg-pop" id="bgPop" hidden>
-        <div class="bg-pop-head">
-          <h2>背景与透明度</h2>
-          <span class="hint" id="bgState">未设置</span>
-        </div>
-        <div class="bg-pick-row">
-          <button class="btn btn-outline btn-sm" id="bgPick" type="button">选择本地图片</button>
-          <button class="btn btn-quiet btn-sm" id="bgClear" type="button">清除背景</button>
-        </div>
-        <input type="file" id="bgFile" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
-        <p class="field-note">支持 PNG / JPG / WEBP / GIF，图片只存在本机的 <code>输出/.ui/</code>。</p>
-        <label class="ui-slider">
-          <span>背景模糊 <b id="bgBlurVal">0</b> px</span>
-          <input type="range" id="bgBlur" min="0" max="24" step="1" value="0">
-        </label>
-        <label class="ui-slider">
-          <span>玻璃模糊 <b id="glassBlurVal">0</b> px</span>
-          <input type="range" id="glassBlur" min="0" max="24" step="1" value="0">
-        </label>
-        <label class="ui-slider">
-          <span>遮罩模糊 <b id="maskBlurVal">0</b> px</span>
-          <input type="range" id="maskBlur" min="0" max="24" step="1" value="0">
-        </label>
-        <label class="ui-slider">
-          <span>面板透明度 <b id="cardAlphaVal">100</b>%</span>
-          <input type="range" id="cardAlpha" min="0" max="100" step="1" value="100">
-        </label>
-        <label class="ui-slider">
-          <span>按钮透明度 <b id="btnAlphaVal">100</b>%</span>
-          <input type="range" id="btnAlpha" min="0" max="100" step="1" value="100">
-        </label>
-        <p class="field-note">面板透明度可拉到 0%：弹窗、卡片、菜单、输入框全部一起变。玻璃模糊跟它同一套元素，一起糊。遮罩模糊只在弹窗打开时生效，把背后的主界面整体糊掉，避免文字重叠。字体在顶栏「Aa」那里切换。</p>
-      </div>
-    </div>
+    <button class="btn btn-quiet" id="settingsBtn" type="button" title="设置：账号 / 字体 / 背景 / 右键菜单">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="2.6"/><path d="M10 2.8v2.4M10 14.8v2.4M2.8 10h2.4M14.8 10h2.4M4.9 4.9l1.7 1.7M13.4 13.4l1.7 1.7M15.1 4.9l-1.7 1.7M6.6 13.4l-1.7 1.7"/></svg>
+      设置
+    </button>
     <button class="btn btn-quiet" id="libraryBtn" type="button" title="查看已下载的图片">
       <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="4" width="6" height="7" rx="1"/><rect x="11" y="4" width="6" height="7" rx="1"/><rect x="3" y="13" width="6" height="3" rx="1"/><rect x="11" y="13" width="6" height="3" rx="1"/></svg>
       下载库
@@ -589,6 +510,115 @@
       <div class="key-source-list" id="keySourceList"></div>
       <div class="key-dialog-actions">
         <button class="btn btn-quiet btn-sm" id="refreshSourcesBtn" type="button">重新扫描</button>
+      </div>
+    </section>
+  </div>
+</dialog>
+
+
+<dialog class="key-dialog app-settings" id="appSettings" aria-labelledby="appSettingsTitle">
+  <div class="key-dialog-inner">
+    <div class="key-dialog-head">
+      <h2 id="appSettingsTitle">设置</h2>
+      <button class="icon-btn" id="appSettingsClose" type="button" aria-label="关闭设置">×</button>
+    </div>
+
+    <section class="key-dialog-section" id="settingsAccount">
+      <h3>账号</h3>
+      <div class="settings-line">
+        <span class="hint" id="keySource">读取中</span>
+      </div>
+      <p class="field-note" id="accountPopHint">有密钥文件时启动会自动连接，通常不用手动点。</p>
+      <div class="field">
+        <label for="tokenInput">Refresh token</label>
+        <div class="input-row">
+          <input id="tokenInput" type="password" autocomplete="off" spellcheck="false" placeholder="填入 Pixiv refresh_token">
+          <button class="icon-btn" id="toggleToken" type="button" aria-label="显示或隐藏密钥" title="显示或隐藏">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.5 10S5.5 4.8 10 4.8 17.5 10 17.5 10 14.5 15.2 10 15.2 2.5 10 2.5 10Z"/><circle cx="10" cy="10" r="2.6"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="row-between">
+        <label class="check">
+          <input type="checkbox" id="rememberKey">
+          <span class="check-box" aria-hidden="true"></span>
+          <span>记住到本程序目录</span>
+        </label>
+        <button class="btn btn-primary" id="connectBtn" type="button">连接账号</button>
+      </div>
+      <div class="key-foot">
+        <p class="field-note" id="connectNote">密钥仅保存在本机，不会上传到任何第三方。</p>
+        <button class="btn btn-quiet btn-sm" id="extractKeyBtn" type="button">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="7" cy="10" r="3.5"/><path d="M10.5 10H17"/><path d="M14 10v2.5"/><path d="M16.5 10v2"/></svg>
+          提取通行密钥
+        </button>
+      </div>
+    </section>
+
+    <section class="key-dialog-section" id="settingsAppearance">
+      <h3>外观</h3>
+      <div class="settings-line">
+        <span class="field-label">界面字体</span>
+        <div class="font-picker" id="fontWrap">
+          <button class="font-select" id="fontBtn" type="button" aria-expanded="false" aria-controls="fontMenu" title="选择界面字体">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 15.5 8.2 4.5h1.4L13.8 15.5"/><path d="M5.9 11.4h6"/><path d="M15 8.6c1.2 0 2 .6 2 1.6v5.3"/></svg>
+            <span id="fontLabel">默认字体</span>
+            <svg class="font-caret" viewBox="0 0 20 20" aria-hidden="true"><path d="m6 8 4 4 4-4"/></svg>
+          </button>
+          <div class="font-menu" id="fontMenu" role="menu" hidden>
+            <button type="button" role="menuitem" data-font="default" class="is-active">默认字体</button>
+            <button type="button" role="menuitem" data-font="kuaile">可爱体</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="bg-panel" id="bgPop">
+        <div class="bg-pop-head">
+          <span class="field-label">背景图</span>
+          <span class="hint" id="bgState">未设置</span>
+        </div>
+        <div class="bg-pick-row">
+          <button class="btn btn-outline btn-sm" id="bgPick" type="button">选择本地图片</button>
+          <button class="btn btn-quiet btn-sm" id="bgClear" type="button">清除背景</button>
+        </div>
+        <input type="file" id="bgFile" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
+        <p class="field-note">支持 PNG / JPG / WEBP / GIF，图片只存在本机的 <code>输出/.ui/</code>。</p>
+        <label class="ui-slider">
+          <span>背景模糊 <b id="bgBlurVal">0</b> px</span>
+          <input type="range" id="bgBlur" min="0" max="24" step="1" value="0">
+        </label>
+        <label class="ui-slider">
+          <span>玻璃模糊 <b id="glassBlurVal">0</b> px</span>
+          <input type="range" id="glassBlur" min="0" max="24" step="1" value="0">
+        </label>
+        <label class="ui-slider">
+          <span>遮罩模糊 <b id="maskBlurVal">0</b> px</span>
+          <input type="range" id="maskBlur" min="0" max="24" step="1" value="0">
+        </label>
+        <label class="ui-slider">
+          <span>面板透明度 <b id="cardAlphaVal">100</b>%</span>
+          <input type="range" id="cardAlpha" min="0" max="100" step="1" value="100">
+        </label>
+        <label class="ui-slider">
+          <span>按钮透明度 <b id="btnAlphaVal">100</b>%</span>
+          <input type="range" id="btnAlpha" min="0" max="100" step="1" value="100">
+        </label>
+        <p class="field-note">面板透明度可拉到 0%：弹窗、卡片、菜单、输入框全部一起变。玻璃模糊跟它同一套元素。遮罩模糊只在弹窗打开时生效，把背后的主界面整体糊掉。</p>
+      </div>
+    </section>
+
+    <section class="key-dialog-section" id="settingsMenus">
+      <h3>右键菜单</h3>
+      <p class="field-note">分开设置：逛逛窗口的右键菜单、抓取结果的右键菜单。勾上的才会显示。</p>
+      <div class="two-col">
+        <div>
+          <h4 class="settings-subtitle">逛逛</h4>
+          <div class="menu-prefs" id="menuPrefsBrowse"></div>
+        </div>
+        <div>
+          <h4 class="settings-subtitle">抓取结果</h4>
+          <div class="menu-prefs" id="menuPrefsMain"></div>
+        </div>
       </div>
     </section>
   </div>

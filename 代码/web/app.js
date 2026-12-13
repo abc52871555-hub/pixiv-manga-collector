@@ -18,10 +18,12 @@
   const els = {
     account: $('#account'),
     accountWrap: $('#accountWrap'),
-    accountPop: $('#accountPop'),
+    settingsBtn: $('#settingsBtn'),
+    appSettings: $('#appSettings'),
+    appSettingsClose: $('#appSettingsClose'),
+    menuPrefsBrowse: $('#menuPrefsBrowse'),
+    menuPrefsMain: $('#menuPrefsMain'),
     appBg: $('#appBg'),
-    bgWrap: $('#bgWrap'),
-    bgBtn: $('#bgBtn'),
     bgPop: $('#bgPop'),
     bgPick: $('#bgPick'),
     bgFile: $('#bgFile'),
@@ -776,31 +778,33 @@
     updateDownloadButton();
   }
 
-  function setAccountPop(open) {
-    if (!els.accountPop || !els.account) return;
-    els.accountPop.hidden = !open;
-    els.account.setAttribute('aria-expanded', open ? 'true' : 'false');
-    if (open && els.connectNote && els.connectNote.dataset.tone === 'error') {
-      els.connectNote.scrollIntoView({ block: 'nearest' });
+  function openAppSettings(sectionId) {
+    if (!els.appSettings) return;
+    if (!els.appSettings.open) els.appSettings.showModal();
+    if (sectionId) {
+      const section = document.getElementById(sectionId);
+      if (section) {
+        setTimeout(() => section.scrollIntoView({ block: 'start', behavior: 'smooth' }), 40);
+      }
     }
   }
 
-  function bindAccountPop() {
-    if (!els.account || !els.accountPop) return;
-    els.account.addEventListener('click', (event) => {
-      event.stopPropagation();
-      setAccountPop(els.accountPop.hidden);
-    });
-    document.addEventListener('click', (event) => {
-      if (!els.accountPop || els.accountPop.hidden) return;
-      if (els.accountWrap && els.accountWrap.contains(event.target)) return;
-      setAccountPop(false);
-    });
-    document.addEventListener('keydown', (event) => {
-      if (event.key === 'Escape' && els.accountPop && !els.accountPop.hidden) {
-        setAccountPop(false);
-      }
-    });
+  function bindAppSettings() {
+    if (els.settingsBtn) {
+      els.settingsBtn.addEventListener('click', () => openAppSettings());
+    }
+    if (els.account) {
+      els.account.addEventListener('click', () => openAppSettings('settingsAccount'));
+    }
+    if (els.appSettingsClose && els.appSettings) {
+      els.appSettingsClose.addEventListener('click', () => els.appSettings.close());
+    }
+    if (els.appSettings) {
+      // 点弹窗外的遮罩关闭
+      els.appSettings.addEventListener('click', (event) => {
+        if (event.target === els.appSettings) els.appSettings.close();
+      });
+    }
   }
 
   /* ── 左栏：分组切换 + 折叠 ─────────────────────── */
@@ -1047,26 +1051,7 @@
     }
   }
 
-  function setBgPop(open) {
-    if (!els.bgPop || !els.bgBtn) return;
-    els.bgPop.hidden = !open;
-    els.bgBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
-  }
-
   function bindBgPanel() {
-    if (!els.bgBtn || !els.bgPop) return;
-    els.bgBtn.addEventListener('click', (event) => {
-      event.stopPropagation();
-      setBgPop(els.bgPop.hidden);
-    });
-    document.addEventListener('click', (event) => {
-      if (!els.bgPop || els.bgPop.hidden) return;
-      if (els.bgWrap && els.bgWrap.contains(event.target)) return;
-      setBgPop(false);
-    });
-    document.addEventListener('keydown', (event) => {
-      if (event.key === 'Escape' && els.bgPop && !els.bgPop.hidden) setBgPop(false);
-    });
     if (els.bgPick && els.bgFile) {
       els.bgPick.addEventListener('click', () => els.bgFile.click());
       els.bgFile.addEventListener('change', () => {
@@ -1162,7 +1147,6 @@
       state.user = data.user || null;
       renderAccount();
       showToast(data.message || '连接成功');
-      setAccountPop(false);
     } catch (err) {
       state.connected = false;
       state.user = null;
@@ -3400,21 +3384,32 @@
   function openCardMenu(item, x, y) {
     state.menuItem = item;
     els.cardMenu.textContent = '';
+    let count = 0;
+    const add = (id, label, run, accent) => {
+      if (!menuPrefEnabled('main', id)) return;
+      addCardMenuItem(label, run, accent);
+      count += 1;
+    };
     if (state.mode === 'similar' || state.mode === 'related') {
-      addCardMenuItem('把作品加入种子列表', () => addSeedFromWork(item), true);
-      addCardMenuItem('只加画风标签到标签池', () => addTagsFromWork(item, true));
-      addCardMenuItem('加入全部标签到标签池', () => addTagsFromWork(item, false));
+      add('seed', '把作品加入种子列表', () => addSeedFromWork(item), true);
+      add('tagsStyle', '只加画风标签到标签池', () => addTagsFromWork(item, true));
+      add('tagsAll', '加入全部标签到标签池', () => addTagsFromWork(item, false));
     } else {
-      addCardMenuItem('只加画风标签到标签池', () => addTagsFromWork(item, true), true);
-      addCardMenuItem('加入全部标签到标签池', () => addTagsFromWork(item, false));
-      addCardMenuItem('把作品加入种子列表', () => addSeedFromWork(item));
+      add('tagsStyle', '只加画风标签到标签池', () => addTagsFromWork(item, true), true);
+      add('tagsAll', '加入全部标签到标签池', () => addTagsFromWork(item, false));
+      add('seed', '把作品加入种子列表', () => addSeedFromWork(item));
     }
-    const divider = document.createElement('hr');
-    els.cardMenu.appendChild(divider);
-    addCardMenuItem('在 Pixiv 打开详细页', () => {
+    if (count) {
+      const divider = document.createElement('hr');
+      els.cardMenu.appendChild(divider);
+    }
+    add('pixiv', '在 Pixiv 打开详细页', () => {
       window.open(`https://www.pixiv.net/artworks/${item.id}`, '_blank');
     });
-    addCardMenuItem('复制作品 ID', async () => {
+    add('copyLink', '复制作品链接', () => {
+      browseCopyText(`https://www.pixiv.net/artworks/${item.id}`, '作品链接已复制');
+    });
+    add('copyId', '复制作品 ID', async () => {
       try {
         await navigator.clipboard.writeText(String(item.id));
         showToast(`已复制 ID ${item.id}`);
@@ -3422,6 +3417,10 @@
         showToast('剪贴板不可用', 'error');
       }
     });
+    if (!count) {
+      showToast('右键菜单被全部关掉了，可以在「设置 → 右键菜单」里打开');
+      return;
+    }
     els.cardMenu.hidden = false;
     const rect = els.cardMenu.getBoundingClientRect();
     const left = Math.max(8, Math.min(x, window.innerWidth - rect.width - 8));
@@ -4854,33 +4853,180 @@
     browseState().menuItem = null;
   }
 
+  /* ── 右键菜单项（可在设置里分别勾选） ─────────────── */
+
+  const MENU_PREFS_KEY = 'pixiv-context-menus';
+
+  const BROWSE_MENU_DEFS = [
+    { id: 'view', label: '看大图' },
+    { id: 'detail', label: '打开详细' },
+    { id: 'download', label: '下载这个作品' },
+    { id: 'pick', label: '加入下载列表' },
+    { id: 'bookmarkPublic', label: '收藏到 P 站（公开）' },
+    { id: 'bookmarkPrivate', label: '收藏（私密）' },
+    { id: 'follow', label: '关注该作者' },
+    { id: 'block', label: '拉黑作者' },
+    { id: 'addId', label: '将 ID 加入抓取' },
+    { id: 'addTags', label: '将标签加入抓取' },
+    { id: 'copyTags', label: '复制标签' },
+    { id: 'copyLink', label: '复制作品链接' },
+    { id: 'copyId', label: '复制作品 ID' },
+  ];
+
+  const MAIN_MENU_DEFS = [
+    { id: 'seed', label: '把作品加入种子列表' },
+    { id: 'tagsStyle', label: '只加画风标签到标签池' },
+    { id: 'tagsAll', label: '加入全部标签到标签池' },
+    { id: 'pixiv', label: '在 Pixiv 打开详细页' },
+    { id: 'copyLink', label: '复制作品链接' },
+    { id: 'copyId', label: '复制作品 ID' },
+  ];
+
+  function defaultMenuPrefs() {
+    return {
+      browse: BROWSE_MENU_DEFS.map((def) => def.id),
+      main: MAIN_MENU_DEFS.map((def) => def.id),
+    };
+  }
+
+  function loadMenuPrefs() {
+    const defaults = defaultMenuPrefs();
+    let saved = null;
+    try {
+      saved = JSON.parse(localStorage.getItem(MENU_PREFS_KEY) || 'null');
+    } catch { saved = null; }
+    const pick = (scope, defs) => {
+      if (!saved || !Array.isArray(saved[scope])) return defaults[scope];
+      const valid = new Set(defs.map((def) => def.id));
+      return saved[scope].filter((id) => valid.has(id));
+    };
+    state.menuPrefs = {
+      browse: pick('browse', BROWSE_MENU_DEFS),
+      main: pick('main', MAIN_MENU_DEFS),
+    };
+    renderMenuPrefs();
+  }
+
+  function saveMenuPrefs() {
+    try {
+      localStorage.setItem(MENU_PREFS_KEY, JSON.stringify(state.menuPrefs));
+    } catch { /* 隐私模式忽略 */ }
+  }
+
+  function menuPrefEnabled(scope, id) {
+    const list = state.menuPrefs && state.menuPrefs[scope];
+    if (!Array.isArray(list)) return true;
+    return list.includes(id);
+  }
+
+  function filteredMenuEntries(entries, scope) {
+    const out = [];
+    entries.forEach((entry) => {
+      if (entry.sep) {
+        if (out.length && !out[out.length - 1].sep) out.push(entry);
+        return;
+      }
+      if (!menuPrefEnabled(scope, entry.id)) return;
+      out.push(entry);
+    });
+    while (out.length && out[out.length - 1].sep) out.pop();
+    return out;
+  }
+
+  function renderMenuPrefs() {
+    const build = (container, defs, scope) => {
+      if (!container) return;
+      container.textContent = '';
+      defs.forEach((def) => {
+        const label = document.createElement('label');
+        label.className = 'check';
+        const input = document.createElement('input');
+        input.type = 'checkbox';
+        input.checked = menuPrefEnabled(scope, def.id);
+        input.addEventListener('change', () => {
+          const set = new Set((state.menuPrefs && state.menuPrefs[scope]) || []);
+          if (input.checked) set.add(def.id);
+          else set.delete(def.id);
+          state.menuPrefs[scope] = Array.from(set);
+          saveMenuPrefs();
+        });
+        const box = document.createElement('span');
+        box.className = 'check-box';
+        box.setAttribute('aria-hidden', 'true');
+        const text = document.createElement('span');
+        text.textContent = def.label;
+        label.append(input, box, text);
+        container.appendChild(label);
+      });
+    };
+    build(els.menuPrefsBrowse, BROWSE_MENU_DEFS, 'browse');
+    build(els.menuPrefsMain, MAIN_MENU_DEFS, 'main');
+  }
+
+  function addWorkIdToGrab(item) {
+    const id = Number(item && item.id);
+    if (!id) return;
+    if (state.ids.includes(id)) {
+      showToast('这个作品 ID 已经在抓取里了');
+      return;
+    }
+    if (state.ids.length >= 10) {
+      showToast('抓取最多 10 个种子 ID，先删掉几个', 'error');
+      return;
+    }
+    state.ids.push(id);
+    els.idInput.value = state.ids.join('\n');
+    renderIdChips();
+    showToast(`已把作品 ${id} 加入抓取（种子列表）`);
+  }
+
+  function addWorkTagsToGrab(item) {
+    const tags = Array.isArray(item && item.tags) ? item.tags.filter(Boolean) : [];
+    if (!tags.length) {
+      showToast('这个作品没有标签', 'error');
+      return;
+    }
+    const buttons = tags.slice(0, 10);
+    const added = addTags(buttons);
+    showToast(added ? `已把 ${buttons.length} 个标签加入抓取` : '这些标签已经在抓取里了');
+  }
+
   function showBrowseMenu(x, y, item) {
     hideBrowseMenu();
     const browse = browseState();
     browse.menuItem = item;
     const menu = els.browseMenu;
     const entries = [
-      { label: '看大图', run: () => openBrowseViewer(item) },
-      { label: '打开详细', run: () => openBrowseDetail(item) },
+      { id: 'view', label: '看大图', run: () => openBrowseViewer(item) },
+      { id: 'detail', label: '打开详细', run: () => openBrowseDetail(item) },
       { sep: true },
-      { label: '下载这个作品', run: () => browseDownload(item), accent: true },
-      { label: item.already_downloaded ? '已在下载列表' : '加入下载列表', run: () => browsePickItem(item) },
+      { id: 'download', label: '下载这个作品', run: () => browseDownload(item), accent: true },
+      { id: 'pick', label: item.already_downloaded ? '已在下载列表' : '加入下载列表', run: () => browsePickItem(item) },
       { sep: true },
-      { label: '收藏到 P 站（公开）', run: () => browseBookmark(item, 'public'), accent: true },
-      { label: '收藏（私密）', run: () => browseBookmark(item, 'private') },
-      { label: '关注该作者', run: () => browseFollow(item.author) },
+      { id: 'bookmarkPublic', label: '收藏到 P 站（公开）', run: () => browseBookmark(item, 'public'), accent: true },
+      { id: 'bookmarkPrivate', label: '收藏（私密）', run: () => browseBookmark(item, 'private') },
+      { id: 'follow', label: '关注该作者', run: () => browseFollow(item.author) },
       {
+        id: 'block',
         label: isAuthorBlocked(item.author && item.author.id)
           ? '取消拉黑该作者'
           : '拉黑该作者（不再显示他的作品）',
         run: () => toggleBlockAuthor(item.author),
       },
       { sep: true },
-      { label: '复制标签', run: () => browseCopyTags(item) },
-      { label: '复制作品链接', run: () => browseCopyText(`https://www.pixiv.net/artworks/${item.id}`, '作品链接已复制') },
-      { label: '复制作品 ID', run: () => browseCopyText(String(item.id), '作品 ID 已复制') },
+      { id: 'addId', label: '将 ID 加入抓取', run: () => addWorkIdToGrab(item) },
+      { id: 'addTags', label: '将标签加入抓取', run: () => addWorkTagsToGrab(item) },
+      { sep: true },
+      { id: 'copyTags', label: '复制标签', run: () => browseCopyTags(item) },
+      { id: 'copyLink', label: '复制作品链接', run: () => browseCopyText(`https://www.pixiv.net/artworks/${item.id}`, '作品链接已复制') },
+      { id: 'copyId', label: '复制作品 ID', run: () => browseCopyText(String(item.id), '作品 ID 已复制') },
     ];
-    entries.forEach((entry) => {
+    const visibleEntries = filteredMenuEntries(entries, 'browse');
+    if (!visibleEntries.length) {
+      showToast('逛逛右键菜单被全部关掉了，可以在「设置 → 右键菜单」里打开');
+      return;
+    }
+    visibleEntries.forEach((entry) => {
       if (entry.sep) {
         const sep = document.createElement('div');
         sep.className = 'browse-menu-sep';
@@ -6936,13 +7082,14 @@
   async function init() {
     loadSettings();
     loadBlockedAuthors();
+    loadMenuPrefs();
     loadUiAppearance();
     loadSavedInputs();
     loadSavedSearches();
     bindTabs();
     bindIdAction();
     bindStopAll();
-    bindAccountPop();
+    bindAppSettings();
     bindRailNav();
     bindFilterCollapse();
     bindBrowseViewer();

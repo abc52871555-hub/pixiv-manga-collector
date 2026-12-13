@@ -1445,3 +1445,41 @@ body.font-kuaile :not(svg):not(path):not(code):not(pre):not(kbd) {
 
 /* 下载条不再吸底遮挡，放到结果流最下面 */
 .dock { position: static; bottom: auto; }
+
+/* 设置弹窗 */
+.app-settings { width: 820px; max-width: 94%; }
+
+.settings-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 4px 0 10px;
+}
+
+.settings-subtitle {
+  margin: 0 0 6px;
+  color: var(--ink-faint);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.menu-prefs {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 240px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.menu-prefs .check { font-size: 12.5px; }
+
+.bg-panel {
+  margin-top: 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.bg-panel .bg-pop-head { margin-bottom: 6px; }
+.font-picker .font-menu { right: 0; left: auto; }
