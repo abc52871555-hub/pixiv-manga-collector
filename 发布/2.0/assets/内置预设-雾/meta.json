@@ -1,0 +1,13 @@
+{
+  "id": "5fe3a741",
+  "name": "雾",
+  "created": 1797143647.3036268,
+  "settings": {
+    "blur": 4,
+    "glassBlur": 3,
+    "maskBlur": 16,
+    "cardAlpha": 0.46,
+    "btnAlpha": 0.52,
+    "font": "kuaile"
+  }
+}
