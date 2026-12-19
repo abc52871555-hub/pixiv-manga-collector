@@ -2802,6 +2802,12 @@ def api_ui_background_clear():
 
 UI_PRESET_LIMIT = 3
 UI_PRESET_SETTING_KEYS = ("blur", "glassBlur", "maskBlur", "cardAlpha", "btnAlpha", "font")
+BUILTIN_UI_PRESET_ID = "38a16019"
+BUILTIN_UI_PRESET_BG = os.path.join(WEB_DIR, "backgrounds", "mist.jpg")
+BUILTIN_UI_PRESET_SETTINGS = {
+    "blur": 4, "glassBlur": 4, "maskBlur": 2,
+    "cardAlpha": 0.59, "btnAlpha": 0.59, "font": "default",
+}
 
 
 def _preset_root():
@@ -2838,6 +2844,8 @@ def _list_presets():
         meta = _read_preset_meta(folder)
         if not meta:
             continue
+        if str(meta.get("id") or name) == BUILTIN_UI_PRESET_ID:
+            continue  # 同 id 的本机预设已被内置版本接管
         presets.append({
             "id": str(meta.get("id") or name),
             "name": str(meta.get("name") or "未命名"),
@@ -2846,7 +2854,7 @@ def _list_presets():
             "settings": meta.get("settings") if isinstance(meta.get("settings"), dict) else {},
         })
     presets.sort(key=lambda item: item.get("created") or 0)
-    return presets
+    return _builtin_ui_presets() + presets
 
 
 def _clean_preset_settings(settings):
@@ -2866,14 +2874,25 @@ def _clean_preset_settings(settings):
     return result
 
 
+def _builtin_ui_presets():
+    return [{
+        "id": BUILTIN_UI_PRESET_ID,
+        "name": "雾",
+        "created": 0,
+        "hasBg": os.path.isfile(BUILTIN_UI_PRESET_BG),
+        "settings": dict(BUILTIN_UI_PRESET_SETTINGS),
+        "builtin": True,
+    }]
+
+
 def api_ui_presets_list():
-    return {"ok": True, "limit": UI_PRESET_LIMIT, "presets": _list_presets()}
+    return {"ok": True, "limit": UI_PRESET_LIMIT, "defaultId": BUILTIN_UI_PRESET_ID, "presets": _list_presets()}
 
 
 def api_ui_presets_save(payload):
     name = str(payload.get("name") or "").strip()[:24] or "未命名"
     settings = _clean_preset_settings(payload.get("settings"))
-    if len(_list_presets()) >= UI_PRESET_LIMIT:
+    if sum(1 for preset in _list_presets() if not preset.get("builtin")) >= UI_PRESET_LIMIT:
         raise PixivError(f"最多保存 {UI_PRESET_LIMIT} 个预设，先删一个再存", 400)
     preset_id = uuid.uuid4().hex[:8]
     folder = os.path.join(_preset_root(), preset_id)
@@ -2898,11 +2917,16 @@ def api_ui_presets_apply(payload):
     preset_id = re.sub(r"[^0-9a-fA-F]", "", str(payload.get("id") or ""))
     if not preset_id:
         raise PixivError("预设 ID 无效", 400)
-    folder = os.path.join(_preset_root(), preset_id)
-    meta = _read_preset_meta(folder)
-    if not meta:
-        raise PixivError("预设不存在", 404)
-    preset_bg = _preset_bg_path(folder)
+    builtin = next((p for p in _builtin_ui_presets() if p["id"] == preset_id), None)
+    if builtin:
+        meta = {"name": builtin["name"], "settings": builtin["settings"]}
+        preset_bg = BUILTIN_UI_PRESET_BG if builtin.get("hasBg") else ""
+    else:
+        folder = os.path.join(_preset_root(), preset_id)
+        meta = _read_preset_meta(folder)
+        if not meta:
+            raise PixivError("预设不存在", 404)
+        preset_bg = _preset_bg_path(folder)
     if preset_bg:
         for name in os.listdir(_ui_dir()):
             if name.startswith("background."):
@@ -2924,6 +2948,8 @@ def api_ui_presets_delete(payload):
     preset_id = re.sub(r"[^0-9a-fA-F]", "", str(payload.get("id") or ""))
     if not preset_id:
         raise PixivError("预设 ID 无效", 400)
+    if preset_id == BUILTIN_UI_PRESET_ID:
+        raise PixivError("内置预设不能删除", 400)
     folder = os.path.join(_preset_root(), preset_id)
     if os.path.isdir(folder):
         shutil.rmtree(folder, ignore_errors=True)

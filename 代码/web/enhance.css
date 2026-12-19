@@ -527,3 +527,4 @@ dialog.top-panel.is-max{top:var(--tb-bottom,48px)!important;left:0!important;wid
 .mcp-help ol { margin: 8px 0 0 20px; padding: 0; line-height: 1.85; }
 .mcp-help code { font-family: Consolas, "Cascadia Mono", monospace; font-size: 12px; background: transparent; border: 0; padding: 0; }
 #mcpToken, #mcpUrl { font-family: Consolas, "Cascadia Mono", monospace; font-size: 12px; }
+.preset-name .preset-badge { margin-left: 4px; color: var(--accent); font-size: 11px; font-style: normal; font-weight: 600; }

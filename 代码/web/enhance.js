@@ -6,16 +6,14 @@
   const el = (tag, props = {}) => Object.assign(document.createElement(tag), props);
   const store = { get: (k) => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* 忽略 */ } } };
 
-  // 主题：没手动选过就跟随系统
-  const media = matchMedia('(prefers-color-scheme: dark)');
-  const theme = () => store.get('ux-theme') || (media.matches ? 'dark' : 'light');
+  // 主题：默认白天（浅色）；只有用户主动点「深色」才记住
+  const theme = () => store.get('ux-theme') || 'light';
   const themeBtn = el('button', { type: 'button', className: 'btn btn-quiet', id: 'themeBtn' });
   const paint = () => {
     document.documentElement.dataset.theme = theme();
     themeBtn.textContent = theme() === 'dark' ? '浅色' : '深色';
   };
   themeBtn.onclick = () => { store.set('ux-theme', theme() === 'dark' ? 'light' : 'dark'); paint(); };
-  media.addEventListener('change', paint);
   $('settingsBtn')?.before(themeBtn);
   paint();
 

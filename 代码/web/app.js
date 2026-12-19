@@ -432,7 +432,7 @@
     pageMode: 'scroll',
     pageSize: 20,
     gridPage: 1,
-    ui: { blur: 0, glassBlur: 0, maskBlur: 0, cardAlpha: 1, btnAlpha: 1, font: 'default', hasBg: false, bgUrl: '' },
+    ui: { blur: 4, glassBlur: 4, maskBlur: 2, cardAlpha: 0.59, btnAlpha: 0.59, font: 'default', hasBg: false, bgUrl: '', defaultPresetPending: false },
     resultSummaryText: '还没有结果',
     extractSession: null,
     extractUrl: '',
@@ -918,15 +918,15 @@
   }
 
   function resetAppearanceDefaults() {
-    state.ui.blur = 0;
-    state.ui.glassBlur = 0;
-    state.ui.maskBlur = 0;
-    state.ui.cardAlpha = 1;
-    state.ui.btnAlpha = 1;
-    state.ui.font = 'default';
+    state.ui.blur = DEFAULT_UI_STYLE.blur;
+    state.ui.glassBlur = DEFAULT_UI_STYLE.glassBlur;
+    state.ui.maskBlur = DEFAULT_UI_STYLE.maskBlur;
+    state.ui.cardAlpha = DEFAULT_UI_STYLE.cardAlpha;
+    state.ui.btnAlpha = DEFAULT_UI_STYLE.btnAlpha;
+    state.ui.font = DEFAULT_UI_STYLE.font;
     applyUiAppearance();
     saveUiAppearance();
-    showToast('外观参数已恢复默认（背景图保留）');
+    showToast('外观参数已恢复默认（雾的设置；背景图保留）');
   }
 
   function appearanceSettingsSnapshot() {
@@ -957,6 +957,12 @@
       name.className = 'preset-name';
       name.textContent = preset.name || '未命名';
       name.title = preset.hasBg ? '包含背景图' : '只有参数，不含背景图';
+      if (preset.builtin) {
+        const badge = document.createElement('em');
+        badge.className = 'preset-badge';
+        badge.textContent = '内置';
+        name.append(' ', badge);
+      }
       const applyBtn = document.createElement('button');
       applyBtn.type = 'button';
       applyBtn.className = 'btn btn-outline btn-sm';
@@ -967,14 +973,15 @@
       delBtn.className = 'btn btn-quiet btn-sm';
       delBtn.textContent = '删除';
       delBtn.addEventListener('click', () => deleteAppearancePreset(preset.id));
-      row.append(name, applyBtn, delBtn);
+      row.append(name, applyBtn);
+      if (!preset.builtin) row.append(delBtn);
       els.presetList.appendChild(row);
     });
     if (els.presetSaveBtn) {
-      els.presetSaveBtn.disabled = presets.length >= (state.presetLimit || 3);
+      els.presetSaveBtn.disabled = presets.filter((p) => !p.builtin).length >= (state.presetLimit || 3);
     }
     if (els.presetHint) {
-      els.presetHint.textContent = `背景 + 参数，最多 ${state.presetLimit || 3} 个`;
+      els.presetHint.textContent = `内置 ${presets.filter((p) => p.builtin).length} 个 + 自存最多 ${state.presetLimit || 3} 个`;
     }
   }
 
@@ -1011,13 +1018,7 @@
         method: 'POST',
         body: { id: presetId },
       });
-      const settings = data.settings || {};
-      if (Number.isFinite(settings.blur)) state.ui.blur = clampNumber(settings.blur, 0, 24);
-      if (Number.isFinite(settings.glassBlur)) state.ui.glassBlur = clampNumber(settings.glassBlur, 0, 24);
-      if (Number.isFinite(settings.maskBlur)) state.ui.maskBlur = clampNumber(settings.maskBlur, 0, 24);
-      if (Number.isFinite(settings.cardAlpha)) state.ui.cardAlpha = clampNumber(settings.cardAlpha, 0, 1);
-      if (Number.isFinite(settings.btnAlpha)) state.ui.btnAlpha = clampNumber(settings.btnAlpha, 0, 1);
-      if (settings.font === 'kuaile' || settings.font === 'default') state.ui.font = settings.font;
+      applyAppearanceSettings(data.settings || {});
       applyUiAppearance();
       saveUiAppearance();
       await probeBackground();
@@ -1025,6 +1026,43 @@
     } catch (err) {
       showToast(err.message, 'error');
     }
+  }
+
+  function applyAppearanceSettings(settings) {
+    if (Number.isFinite(settings.blur)) state.ui.blur = clampNumber(settings.blur, 0, 24);
+    if (Number.isFinite(settings.glassBlur)) state.ui.glassBlur = clampNumber(settings.glassBlur, 0, 24);
+    if (Number.isFinite(settings.maskBlur)) state.ui.maskBlur = clampNumber(settings.maskBlur, 0, 24);
+    if (Number.isFinite(settings.cardAlpha)) state.ui.cardAlpha = clampNumber(settings.cardAlpha, 0, 1);
+    if (Number.isFinite(settings.btnAlpha)) state.ui.btnAlpha = clampNumber(settings.btnAlpha, 0, 1);
+    if (settings.font === 'kuaile' || settings.font === 'default') state.ui.font = settings.font;
+  }
+
+  async function useDefaultUiPresetIfPending() {
+    if (!state.ui.defaultPresetPending) return;
+    state.ui.defaultPresetPending = false;
+    try {
+      const data = await api('/api/ui/presets');
+      const presets = Array.isArray(data.presets) ? data.presets : [];
+      const preset = presets.find((p) => p.builtin && p.id === data.defaultId) || presets.find((p) => p.builtin);
+      if (!preset) return;
+      applyAppearanceSettings(preset.settings || {});
+      applyUiAppearance();
+      // 本机还没有背景图时，把内置预设的背景一起装上；已有背景则保留原背景，只套用参数。
+      let hasBg = false;
+      try {
+        const resp = await fetch('/api/ui/background', {
+          cache: 'no-store',
+          headers: { 'X-API-Token': state.apiToken || '' },
+        });
+        hasBg = resp.ok;
+      } catch { /* 按没有背景处理 */ }
+      if (!hasBg && preset.hasBg) {
+        const applied = await api('/api/ui/presets/apply', { method: 'POST', body: { id: preset.id } });
+        applyAppearanceSettings(applied.settings || preset.settings || {});
+        applyUiAppearance();
+      }
+      saveUiAppearance();
+    } catch { /* 默认预设失败不影响启动 */ }
   }
 
   async function deleteAppearancePreset(presetId) {
@@ -1262,6 +1300,7 @@
   /* ── 背景图与界面透明度 ─────────────────────────── */
 
   const UI_STYLE_KEY = 'pixiv-ui-appearance';
+  const DEFAULT_UI_STYLE = { blur: 4, glassBlur: 4, maskBlur: 2, cardAlpha: 0.59, btnAlpha: 0.59, font: 'default' };
 
   function clampNumber(value, min, max) {
     return Math.min(max, Math.max(min, value));
@@ -1314,8 +1353,11 @@
   }
 
   function loadUiAppearance() {
+    let hasSaved = false;
     try {
-      const saved = JSON.parse(localStorage.getItem(UI_STYLE_KEY) || '{}') || {};
+      const raw = localStorage.getItem(UI_STYLE_KEY);
+      hasSaved = raw !== null;
+      const saved = JSON.parse(raw || '{}') || {};
       if (Number.isFinite(saved.blur)) state.ui.blur = clampNumber(saved.blur, 0, 24);
       if (Number.isFinite(saved.glassBlur)) state.ui.glassBlur = clampNumber(saved.glassBlur, 0, 24);
       if (Number.isFinite(saved.maskBlur)) state.ui.maskBlur = clampNumber(saved.maskBlur, 0, 24);
@@ -1323,6 +1365,8 @@
       if (Number.isFinite(saved.btnAlpha)) state.ui.btnAlpha = clampNumber(saved.btnAlpha, 0, 1);
       if (saved.font === 'kuaile' || saved.font === 'default') state.ui.font = saved.font;
     } catch { /* 忽略坏数据 */ }
+    state.ui.defaultPresetPending = !hasSaved;
+    if (!hasSaved) Object.assign(state.ui, DEFAULT_UI_STYLE);
     applyUiAppearance();
   }
 
@@ -8517,6 +8561,7 @@
       state.hasKeyFile = !!cfg.has_key;
       applySettingsToUi(cfg.settings || null);
       bindBgPanel();
+      await useDefaultUiPresetIfPending();
       probeBackground();
       if (cfg.has_key) {
         els.keySource.textContent = '已从密钥文件读取';
