@@ -4212,6 +4212,10 @@
 
   function currentPreviewPayload() {
     const isUser = state.mode === 'user';
+    const limit = state.pageMode === 'page' ? state.pageSize : Number(els.limitSelect.value);
+    // 标签搜索默认只要 20 个：以前不管数量都先抓 5 页（漫画还要再搜 2 页），
+    // 每次刷新要串行等 6 个 API 间隔。按数量估算页数，剩下的由“加载更多”接上。
+    const tagPages = Math.min(5, Math.max(1, Math.ceil((Number(limit) || 20) / 30)));
     return {
       mode: state.mode,
       tags: (state.mode === 'tag' || state.mode === 'similar') ? state.tags : [],
@@ -4221,9 +4225,9 @@
       ...blockedAuthorPayload(),
       work_type: getWorkType(),
       sort: els.sortSelect.value,
-      limit: state.pageMode === 'page' ? state.pageSize : Number(els.limitSelect.value),
+      limit,
       min_bookmarks: Math.max(0, Number(els.bookmarkInput.value) || 0),
-      pages: state.pageMode === 'page' ? 1 : (isUser ? 2 : 5),
+      pages: state.pageMode === 'page' ? 1 : (state.mode === 'tag' ? tagPages : (isUser ? 2 : 5)),
       seed_tag_limit: Number(els.seedTagLimit.value),
       include_related: els.includeRelated.checked,
       skip_existing: els.skipExisting.checked,
