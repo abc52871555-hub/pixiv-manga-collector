@@ -1148,6 +1148,7 @@ let marks = [], favs = { folders: ['默认收藏夹'], items: [], set: { sync: f
   const saveFavs = () => store('favs', favs);
   const pbm = (body) => post('/api/pbm', body);
   const syncRestrict = () => favs.set.restrict === 'private' ? 'private' : 'public';
+  const isSyncedLocal = (x) => x?.fromPixiv === true || x?.folder === 'P站收藏';
   const favSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const isRateLimitError = (e) => /429|Rate Limit|限流/i.test(String(e?.message || e));
   async function toPixiv(x, on, restrict = syncRestrict()) {
@@ -1212,9 +1213,9 @@ let marks = [], favs = { folders: ['默认收藏夹'], items: [], set: { sync: f
             const data = await pbm({ next, restrict });
             for (const item of data.items) {
               const old = favs.items.find((x) => x.id === item.id);
-              if (old) { old.pixiv = true; old.pixivRestrict = restrict; }
+              if (old) { old.pixiv = true; old.pixivRestrict = restrict; old.fromPixiv = true; }
               else {
-                favs.items.push({ ...item, folder: 'P站收藏', pixiv: true, pixivRestrict: restrict, added: Date.now() });
+                favs.items.push({ ...item, folder: 'P站收藏', pixiv: true, pixivRestrict: restrict, fromPixiv: true, added: Date.now() });
                 added++;
               }
             }
@@ -1232,37 +1233,24 @@ let marks = [], favs = { folders: ['默认收藏夹'], items: [], set: { sync: f
     syncMode.onchange = () => { favs.set.restrict = syncMode.value; saveFavs(); };
     const syncModeRow = el('label', 'fv-sync-mode');
     syncModeRow.append(el('span', '', '同步方式'), syncMode);
-    const clearPixivSync = btn('一键删除P站同步', async (button) => {
-      const synced = favs.items.filter((x) => x.pixiv);
-      if (!synced.length) {
-        window.vxToast?.(`本机没有标记为已同步到 P 站的作品（P 站收藏 0 条）；本机 ${favs.items.length} 条收藏都还在，「P站收藏」只是本地文件夹名。`);
+    const clearPixivSync = btn('一键删除本机P站收藏', async (button) => {
+      const targets = favs.items.filter(isSyncedLocal);
+      if (!targets.length) {
+        window.vxToast?.('本机没有从 P 站同步来的收藏');
         return;
       }
-      if (!confirm(`将从 P 站删除这 ${synced.length} 个收藏（公开和私密都删），本机收藏和「P站收藏」文件夹会保留。\n删除后可以用「从本机恢复P站收藏」补回（已被 P 站删除的作品无法恢复）。\n\n确定继续吗？`)) return;
+      if (!confirm(`会从本机删除通过「从P站导入收藏」得到的 ${targets.length} 条收藏，并保留已下载的文件。\nP 站账号里的收藏不会被修改。\n\n确定继续吗？`)) return;
       button.disabled = true;
-      let done = 0, failed = 0, rateLimited = false;
       try {
-        for (const x of synced) {
-          try { await toPixiv(x, false); done += 1; }
-          catch (e) {
-            failed += 1;
-            if (isRateLimitError(e)) { rateLimited = true; break; }
-          }
-          button.textContent = `删除P站同步中 ${done + failed}/${synced.length}`;
-          if ((done + failed) % 5 === 0) await saveFavs();
-          await favSleep(350);
+        favs.items = favs.items.filter((x) => !isSyncedLocal(x));
+        const folder = 'P站收藏';
+        if (favs.folders.includes(folder) && !favs.items.some((x) => x.folder === folder)) {
+          favs.folders = favs.folders.filter((f) => f !== folder);
         }
+        if (view.folder === folder) view.folder = '';
         await saveFavs(); paintChips(); favTab.reload();
-        if (rateLimited) {
-          button.textContent = `Pixiv 限流：已删 ${done} 个，剩余 ${synced.length - done} 个`;
-          window.vxToast?.(`Pixiv 限流了：已删除 ${done} 个，剩余 ${synced.length - done} 个。请等几分钟后再点一次。`, 'error');
-        } else if (failed) {
-          button.textContent = `删除完成：成功 ${done}，失败 ${failed}`;
-          window.vxFail?.(new Error(`有 ${failed} 个作品没有删成功`));
-        } else {
-          button.textContent = `已删除P站同步 ${done} 个`;
-          window.vxToast?.(`已删除 ${done} 个P站同步；本机收藏和「P站收藏」文件夹都还在`);
-        }
+        button.textContent = `已删除本机 P站收藏 ${targets.length} 条`;
+        window.vxToast?.(`已从本机删除 ${targets.length} 条 P站收藏；P 站账号里的收藏没有动`);
       } finally {
         button.disabled = false;
       }
@@ -1315,34 +1303,18 @@ let marks = [], favs = { folders: ['默认收藏夹'], items: [], set: { sync: f
         button.disabled = false;
       }
     }, 'btn btn-outline btn-sm fv-restore-sync');
-    panel.append(el('strong', '', '收藏设置'), btn('完成', () => panel.close(), 'btn btn-primary btn-sm fv-ok'),check('sync', '自动同步到P站', '开启后按下面的方式同步（公开 / 私密）；移除时同时取消。关闭后只改本机。'),
-      syncModeRow, clearPixivSync, restorePixiv, importer, el('small', '', '从 P 站导入会同时读取公开和私密收藏；只新增和标记，不删除任何本地收藏。删除P站同步只取消 P 站收藏，本机收藏和「P站收藏」文件夹都会保留。'));
+    panel.append(el('strong', '', '收藏设置'), btn('完成', () => panel.close(), 'btn btn-primary btn-sm fv-ok'),check('sync', '收藏时自动加到P站', '开启后，新增本机收藏时同时加到 P 站（按下面的方式）。本机删除收藏不会动 P 站。'),
+      syncModeRow, clearPixivSync, restorePixiv, importer, el('small', '', '「从P站导入收藏」是把 P 站收藏复制到本机。「一键删除本机P站收藏」只删除本机这些同步来的收藏，不会修改 P 站账号里的收藏。'));
     const each = (fn) => async (list, reload) => { for (const x of list) await fn(x); await saveFavs(); paintChips(); reload(); };
-    const deletePixivBatch = async (list, reload) => {
-      const targets = list.filter((x) => x.pixiv);
-      if (!targets.length) throw new Error('选中的作品没有在 P 站收藏');
-      if (!confirm(`将从 P 站删除选中的 ${targets.length} 个收藏（公开 / 私密都会删），本机收藏和「P站收藏」文件夹会保留。\n删除后可在收藏设置里用「从本机恢复P站收藏」补回（已被 P 站删除的作品无法恢复）。\n\n确定继续吗？`)) return '已取消';
-      let done = 0, failed = 0, rateLimited = false;
-      for (const x of targets) {
-        try { await toPixiv(x, false); done += 1; }
-        catch (e) {
-          failed += 1;
-          if (isRateLimitError(e)) { rateLimited = true; break; }
-        }
-        if ((done + failed) % 5 === 0) await saveFavs();
-        await favSleep(350);
-      }
+    const deleteSyncedLocalBatch = async (list, reload) => {
+      const targets = list.filter(isSyncedLocal);
+      if (!targets.length) throw new Error('选中的作品不是从 P 站同步来的收藏');
+      if (!confirm(`会从本机删除选中的 ${targets.length} 条 P站同步收藏，并保留已下载的文件。\nP 站账号里的收藏不会被修改。\n\n确定继续吗？`)) return '已取消';
+      const ids = new Set(targets.map((x) => x.id));
+      favs.items = favs.items.filter((x) => !ids.has(x.id));
       await saveFavs(); paintChips(); reload();
-      if (rateLimited) {
-        window.vxToast?.(`Pixiv 限流了：已删除 ${done} 个，剩余 ${targets.length - done} 个。请等几分钟后再点一次。`, 'error');
-        return `限流：已删 ${done}，剩 ${targets.length - done}`;
-      }
-      if (failed) {
-        window.vxToast?.(`已删除 ${done} 个，失败 ${failed} 个`, 'error');
-        return `已删除 ${done} 个，失败 ${failed} 个`;
-      }
-      window.vxToast?.(`已删除 ${done} 个P站同步；本机收藏和「P站收藏」文件夹都还在`);
-      return `已删除 ${done} 个P站同步`;
+      window.vxToast?.(`已从本机删除 ${targets.length} 条 P站同步收藏；P 站账号里的收藏没有动`);
+      return `已删除本机P站收藏 ${targets.length} 条`;
     };
     const move = el('select', 'fv-move');
     paintChips();
@@ -1353,8 +1325,8 @@ let marks = [], favs = { folders: ['默认收藏夹'], items: [], set: { sync: f
         favs.folders.map((f) => ({ label: `移到「${f}」${s}`, disabled: sel.every((x) => x.folder === f), run: () => each((x) => { x.folder = f; })(sel, reload) })),
         [{ label: `同步到 P 站（公开）${s}`, run: () => each((x) => toPixiv(x, true, 'public'))(sel, reload) },
          { label: `同步到 P 站（私密）${s}`, run: () => each((x) => toPixiv(x, true, 'private'))(sel, reload) },
-         { label: `删除P站同步${s}`, disabled: !sel.some((x) => x.pixiv), run: () => deletePixivBatch(sel, reload) }],
-        [{ label: `移除收藏${s}`, danger: true, run: () => each(async (x) => { if (favs.set.sync && x.pixiv) await toPixiv(x, false); favs.items = favs.items.filter((y) => y !== x); })(sel, reload) }],
+         { label: `删除本机P站收藏${s}`, disabled: !sel.some(isSyncedLocal), run: () => deleteSyncedLocalBatch(sel, reload) }],
+        [{ label: `移除收藏${s}`, danger: true, run: () => each(async (x) => { favs.items = favs.items.filter((y) => y !== x); })(sel, reload) }],
       ];
     };
     favTab = window.vxOpenList({
@@ -1373,8 +1345,8 @@ let marks = [], favs = { folders: ['默认收藏夹'], items: [], set: { sync: f
         }],
         ['同步到P站（公开）', each((x) => toPixiv(x, true, 'public'))],
         ['同步到P站（私密）', each((x) => toPixiv(x, true, 'private'))],
-        ['删除P站同步', deletePixivBatch],
-        ['移除收藏', each(async (x) => { if (favs.set.sync && x.pixiv) await toPixiv(x, false); favs.items = favs.items.filter((y) => y !== x); })],
+        ['删除本机P站收藏', deleteSyncedLocalBatch],
+        ['移除收藏', each(async (x) => { favs.items = favs.items.filter((y) => y !== x); })],
       ],
       fetch: async () => { await window.vxMemoLoad(favs.items.map((x) => x.id)); return { items: filtered() }; },
     });
