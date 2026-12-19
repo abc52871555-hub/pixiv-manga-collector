@@ -351,6 +351,68 @@ body.ui-cards .toast,.toast{background-color:var(--toast-bg,#2b2722);color:var(-
 .filter-status-block { padding: 14px 16px; }
 .filter-status-block .block-head { margin-bottom: 4px; }
 .filter-status-block .actions { margin-top: 0; }
+
+/* ═══ 数据残留：统一的粉边流光 ═══
+   主结果、逛逛、作者页、下载库和扫描历史的命中卡片都走同一套表现。
+   用独立的 ::before 画边，不占用卡片原本 ::after 的数据残留角标。 */
+@property --residue-angle {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+@keyframes residue-flow {
+  to { --residue-angle: 360deg; }
+}
+.card.has-residue,
+.browse-card.has-residue,
+.library-card.has-residue,
+.au-card[data-st="3"],
+.card[data-st="3"],
+.browse-card[data-st="3"],
+.library-card[data-st="3"],
+.scan-hit {
+  position: relative;
+  border-color: transparent;
+  box-shadow: none;
+}
+.card.has-residue:hover,
+.browse-card.has-residue:hover,
+.library-card.has-residue:hover {
+  border-color: transparent;
+}
+.card.has-residue::before,
+.browse-card.has-residue::before,
+.library-card.has-residue::before,
+.au-card[data-st="3"]::before,
+.card[data-st="3"]::before,
+.browse-card[data-st="3"]::before,
+.library-card[data-st="3"]::before,
+.scan-hit::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 8;
+  padding: 2px;
+  border-radius: inherit;
+  background: conic-gradient(from var(--residue-angle, 0deg), #ff6fa5, #ffb0d0, #ff4b92, #ff9bc1, #ff6fa5 100%);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  filter: drop-shadow(0 0 3px rgba(255, 119, 168, .45));
+  pointer-events: none;
+  animation: residue-flow 3.2s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .card.has-residue::before,
+  .browse-card.has-residue::before,
+  .library-card.has-residue::before,
+  .au-card[data-st="3"]::before,
+  .card[data-st="3"]::before,
+  .browse-card[data-st="3"]::before,
+  .library-card[data-st="3"]::before,
+  .scan-hit::before { animation: none; }
+}
 .tb-tab:hover:not(.on){background-color:var(--s-panel)}
 .library-card-tags{background:transparent}
 

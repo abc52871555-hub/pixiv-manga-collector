@@ -3055,6 +3055,7 @@
   function createLibraryCard(item) {
     const card = document.createElement('article');
     card.className = 'library-card' + (state.library.selected.has(item.dir) ? ' is-selected' : '');
+    if (item.hit) card.classList.add('has-residue');
     card.dataset.dir = item.dir;
     card.tabIndex = 0;
     card.setAttribute('role', 'button');
