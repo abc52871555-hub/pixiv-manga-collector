@@ -1,5 +1,6 @@
 """外观预设：保存 / 列表 / 应用 / 删除 / 上限 3 个，背景图随预设复制。"""
 
+import json
 import os
 import sys
 import tempfile
@@ -43,6 +44,14 @@ class PresetTest(unittest.TestCase):
         with self.assertRaises(server.PixivError) as ctx:
             server.api_ui_presets_delete({"id": builtin[0]["id"]})
         self.assertEqual(ctx.exception.status, 400)
+
+    def test_legacy_20_bundled_mist_is_hidden(self):
+        folder = os.path.join(server._preset_root(), "5fe3a741")
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "meta.json"), "w", encoding="utf-8") as handle:
+            json.dump({"id": "5fe3a741", "name": "雾", "settings": {"blur": 4}}, handle)
+        self.assertEqual(self._user_presets(), [])
+        self.assertEqual(len([p for p in server.api_ui_presets_list()["presets"] if p.get("builtin")]), 1)
 
     def test_save_and_list(self):
         server.api_ui_background_set(PNG, "a.png")

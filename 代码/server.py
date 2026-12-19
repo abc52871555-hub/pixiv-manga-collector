@@ -65,7 +65,7 @@ except Exception:  # noqa: BLE001 - 元数据模块缺失时仍可运行其他�
 # ---------------------------------------------------------------------------
 
 APP_NAME = "Pixiv 漫画采集器"
-APP_VERSION = "2.926"
+APP_VERSION = "3.0"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 WEB_DIR = os.path.join(BASE_DIR, "web")
@@ -2803,6 +2803,7 @@ def api_ui_background_clear():
 UI_PRESET_LIMIT = 3
 UI_PRESET_SETTING_KEYS = ("blur", "glassBlur", "maskBlur", "cardAlpha", "btnAlpha", "font")
 BUILTIN_UI_PRESET_ID = "38a16019"
+UI_PRESET_RETIRED_IDS = {"5fe3a741"}  # 2.0 安装包自带的旧版「雾」，3.0 由内置预设接管
 BUILTIN_UI_PRESET_BG = os.path.join(WEB_DIR, "backgrounds", "mist.jpg")
 BUILTIN_UI_PRESET_SETTINGS = {
     "blur": 4, "glassBlur": 4, "maskBlur": 2,
@@ -2844,7 +2845,7 @@ def _list_presets():
         meta = _read_preset_meta(folder)
         if not meta:
             continue
-        if str(meta.get("id") or name) == BUILTIN_UI_PRESET_ID:
+        if str(meta.get("id") or name) in {BUILTIN_UI_PRESET_ID, *UI_PRESET_RETIRED_IDS}:
             continue  # 同 id 的本机预设已被内置版本接管
         presets.append({
             "id": str(meta.get("id") or name),
