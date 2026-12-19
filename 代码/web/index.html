@@ -562,6 +562,7 @@
     <div class="settings-tabs" role="tablist" aria-label="设置分类">
       <button type="button" class="is-active" data-settings-tab="account" role="tab" aria-selected="true">账号</button>
       <button type="button" data-settings-tab="menus" role="tab" aria-selected="false">右键菜单</button>
+      <button type="button" data-settings-tab="interaction" role="tab" aria-selected="false">交互</button>
     </div>
 
     <section class="key-dialog-section" id="settingsAccount" data-settings-panel="account">
@@ -665,6 +666,16 @@
           <div class="menu-prefs" id="menuPrefsMain"></div>
         </div>
       </div>
+    </section>
+
+    <section class="key-dialog-section" id="settingsInteraction" data-settings-panel="interaction" hidden>
+      <h3>交互</h3>
+      <label class="check">
+        <input type="checkbox" id="hoverPanelsToggle" checked>
+        <span class="check-box" aria-hidden="true"></span>
+        <span>鼠标移到顶栏「筛选 / 扫描设置 / 设置 / 外观」上时自动展开</span>
+      </label>
+      <p class="field-note">关闭后需要点击按钮才会展开；浮层仍然可以移动到里面操作，离开后收起。</p>
     </section>
   </div>
 </dialog>

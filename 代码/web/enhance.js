@@ -1617,6 +1617,10 @@ let marks = [], favs = { folders: ['默认收藏夹'], items: [], set: { sync: f
 {
   // 顶栏这四个入口：鼠标移上去就向下展开；移到面板里保持，离开后收起。
   // 点击仍然可用，但已经展开时点击不会再把面板关掉。
+  const HOVER_KEY = 'pixiv-hover-panels';
+  const hoverEnabled = () => {
+    try { return localStorage.getItem(HOVER_KEY) !== '0'; } catch { return true; }
+  };
   const pairs = [
     { btn: document.getElementById('filterTopBtn'), panel: document.querySelector('.filter-dd'), kind: 'dd' },
     { btn: document.getElementById('scanSettingsBtn'), panel: document.querySelector('.dd.scan-panel'), kind: 'dd' },
@@ -1643,14 +1647,16 @@ let marks = [], favs = { folders: ['默认收藏夹'], items: [], set: { sync: f
     let timer = 0;
     const cancel = () => clearTimeout(timer);
     const schedule = () => {
+      if (!hoverEnabled()) return;
       clearTimeout(timer);
       timer = setTimeout(() => {
+        if (!hoverEnabled()) return;
         if (p.pinned) return;
         if (isOpen(p) && !p.btn.matches(':hover') && !p.panel.matches(':hover')) closePanel(p);
       }, 260);
     };
     p.btn.addEventListener('pointerenter', (e) => {
-      if (e.pointerType !== 'mouse') return;
+      if (e.pointerType !== 'mouse' || !hoverEnabled()) return;
       cancel();
       openPanel(p);
     });
@@ -1665,9 +1671,16 @@ let marks = [], favs = { folders: ['默认收藏夹'], items: [], set: { sync: f
   document.addEventListener('click', (e) => {
     const btn = e.target.closest?.('#filterTopBtn, #scanSettingsBtn, #settingsBtn, #appearanceBtn');
     const p = btn && pairs.find((x) => x.btn === btn);
-    if (p && isOpen(p)) {
+    if (hoverEnabled() && p && isOpen(p)) {
       e.preventDefault();
       e.stopImmediatePropagation();
     }
   }, true);
+  const hoverToggle = document.getElementById('hoverPanelsToggle');
+  if (hoverToggle) {
+    hoverToggle.checked = hoverEnabled();
+    hoverToggle.addEventListener('change', () => {
+      try { localStorage.setItem(HOVER_KEY, hoverToggle.checked ? '1' : '0'); } catch { /* 隐私模式忽略 */ }
+    });
+  }
 }

@@ -892,7 +892,7 @@
     const tabs = document.querySelectorAll('#appSettings [data-settings-tab]');
     const panels = document.querySelectorAll('#appSettings [data-settings-panel]');
     if (!tabs.length) return;
-    const safe = ['account', 'menus'].includes(name) ? name : 'account';
+    const safe = ['account', 'menus', 'interaction'].includes(name) ? name : 'account';
     tabs.forEach((tab) => {
       const on = tab.dataset.settingsTab === safe;
       tab.classList.toggle('is-active', on);
