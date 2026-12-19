@@ -488,3 +488,16 @@ dialog.top-panel.is-max{top:var(--tb-bottom,48px)!important;left:0!important;wid
 .vx-ctx button.danger{color:var(--accent)}
 .vx-ctx hr{margin:5px 8px;border:0;border-top:1px solid var(--line)}
 }
+
+/* 主结果卡片：选中时实心红底 + 白勾，保证在浅色缩略图上清晰可见 */
+.pick:has(input:checked) {
+  background-color: #d5382c !important;
+}
+.pick input:checked + .check-box {
+  background-color: #d5382c !important;
+  border-color: #fff !important;
+}
+.pick input:checked + .check-box::after {
+  border-left-color: #fff !important;
+  border-bottom-color: #fff !important;
+}

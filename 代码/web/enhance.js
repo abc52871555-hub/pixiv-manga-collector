@@ -149,7 +149,22 @@ for (const id of ['scanGoal', 'scanMax', 'scanFullHits', 'scanKeepMisses', 'scan
   const make = (host, cls, extra) => {
     const b = document.createElement('button');
     b.type = 'button'; b.className = 'btn btn-outline btn-sm vx-pick'; b.textContent = '选择';
-    b.onclick = () => { const on = host.classList.toggle(cls); b.textContent = on ? '完成选择' : '选择'; };
+    b.onclick = () => {
+      const on = host.classList.toggle(cls);
+      b.textContent = on ? '完成选择' : '选择';
+      if (!on) return;
+      // 进入选择模式时直接全选，省掉再点一次「全选」。
+      if (cls === 'home-picking') {
+        const sa = document.getElementById('selectAll');
+        if (sa && !sa.checked) {
+          sa.checked = true;
+          sa.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      } else if (cls === 'picking') {
+        const lsa = document.getElementById('libSelectAll');
+        if (lsa && lsa.textContent.trim() === '全选') lsa.click();
+      }
+    };
     host.classList.add('vx-selectable');
     extra.before(b);
   };
@@ -712,7 +727,11 @@ window.vxTabs = (() => {
       [...grid.children].forEach((n) => n.classList.toggle('on', picked.has(Number(n.dataset.id))));
     };
     const mode = (on) => {
-      selecting = on; if (!on) picked.clear();
+      selecting = on;
+      if (on) {
+        // 进入选择模式直接选中当前已加载的作品。
+        [...grid.children].forEach((n) => { const x = known.get(Number(n.dataset.id)); if (x) picked.set(x.id, x); });
+      } else picked.clear();
       box.classList.toggle('selecting', on);
       bulk.hidden = !on; toggle.textContent = on ? '完成' : '选择'; sync();
     };
@@ -752,7 +771,9 @@ window.vxTabs = (() => {
       try {
         const data = await spec.fetch(filter, cursor);
         if (mine !== turn) return;
-        grid.append(...(data.items || []).map(card));
+        const fresh = data.items || [];
+        grid.append(...fresh.map(card));
+        if (selecting) fresh.forEach((x) => picked.set(x.id, x));
         cursor = data.next_cursor || '';
         status.textContent = grid.children.length ? '' : '这里还没有作品';
         more.hidden = !cursor; sync();

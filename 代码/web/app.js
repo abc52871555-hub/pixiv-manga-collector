@@ -4437,7 +4437,7 @@
       const existing = new Set(state.items.map((item) => item.id));
       state.items = state.items.concat(incoming.filter((item) => !existing.has(item.id)));
       incoming.forEach((item) => {
-        if (!state.picked.has(item.id)) state.picked.set(item.id, false);
+        if (!state.picked.has(item.id)) state.picked.set(item.id, true);
       });
     }
     renderGrid();
