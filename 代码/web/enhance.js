@@ -290,6 +290,11 @@ for (const id of ['scanGoal', 'scanMax', 'scanFullHits', 'scanKeepMisses', 'scan
   // 只有一页时不显示翻页和缩略图
   const thumbs = $('libViewerThumbs');
   new MutationObserver(() => viewer.classList.toggle('vx-single', thumbs.children.length < 2)).observe(thumbs, { childList: true });
+  const browseThumbs = $('bvThumbs'), browseViewerBox = $('browseViewer');
+  if (browseThumbs && browseViewerBox) {
+    new MutationObserver(() => browseViewerBox.classList.toggle('vx-single', browseThumbs.children.length < 2))
+      .observe(browseThumbs, { childList: true });
+  }
 
   // 关闭前先播收起动画
   let closing = false;
