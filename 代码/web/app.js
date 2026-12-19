@@ -6350,10 +6350,12 @@
       });
     }
     if (els.browseAutoScan) {
-      let saved = '1';
+      // 默认不自动扫描：列表图是缩略图，但扫描每一页都要下载完整原图做 LSB 深扫，
+      // 默认开启会让滚动/刷新一直占带宽。需要时用户自己勾「自动扫描」。
+      let saved = '0';
       try {
-        saved = localStorage.getItem('pixiv-browse-autoscan') || '1';
-      } catch { saved = '1'; }
+        saved = localStorage.getItem('pixiv-browse-autoscan') || '0';
+      } catch { saved = '0'; }
       browseState().autoScan = saved !== '0';
       els.browseAutoScan.checked = browseState().autoScan;
       els.browseAutoScan.addEventListener('change', () => {
