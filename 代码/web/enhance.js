@@ -181,7 +181,8 @@ for (const id of ['scanGoal', 'scanMax', 'scanFullHits', 'scanKeepMisses', 'scan
   if (grid && dl) make(document.body, 'home-picking', dl);
   document.addEventListener('click', (e) => {
     const card = e.target.closest('#grid .card, .library-card');
-    if (!card || e.target.closest('button:not(.library-card-cover), a, input, label')) return;
+    // 「数据残留」角标是可点击的 span，不能让下面的整卡点图看大图逻辑先截住。
+    if (!card || e.target.closest('button:not(.library-card-cover), a, input, label, .is-clickable, [role="button"]')) return;
     const inLib = card.classList.contains('library-card');
     const picking = inLib ? lib.classList.contains('picking') : document.body.classList.contains('home-picking');
     if (picking) { e.preventDefault(); e.stopPropagation(); card.querySelector('input[type=checkbox]')?.click(); return; }
@@ -829,11 +830,19 @@ window.vxTabs = (() => {
   }).filter(Boolean);
   const paint = () => cards().forEach(({ c, id }) => {
     const m = known[id];
-    c.dataset.st = m ? (m[0] ? '3' : c.dataset.ai === '1' ? '2' : '') : '';
+    if (!m) c.dataset.st = '';
+    else if (m[0]) {
+      // 已经有「有数据残留」角标的卡片不再叠加一个 data-st 伪元素角标。
+      c.dataset.st = c.classList.contains('has-residue') ? '' : '3';
+    } else {
+      c.dataset.st = c.dataset.ai === '1' ? '2' : '';
+    }
   });
 
   let timer = 0;
   const refresh = () => {
+    // 重建卡片时先用已有记忆同步补回角标，避免滚动加载时标记晚一拍出现而闪烁。
+    paint();
     clearTimeout(timer);
     timer = setTimeout(async () => {
       const list = cards();

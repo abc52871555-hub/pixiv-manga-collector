@@ -4610,7 +4610,7 @@
   /* ── 逛逛：独立窗口的发现流 ─────────────────────── */
 
   const BROWSE_LIMIT = 24;
-  const BROWSE_SCAN_CHUNK = 8;
+  const BROWSE_SCAN_CHUNK = 4;
 
   function browseState() {
     if (!state.browse) {
@@ -5410,7 +5410,7 @@
     const browse = browseState();
     const data = await api('/api/browse/scan', {
       method: 'POST',
-      body: { ids: items.map((item) => item.id) },
+      body: { ids: items.map((item) => item.id), quick: true },
     });
     const results = data.results || {};
     let ai = 0;
@@ -6692,8 +6692,8 @@
     let scanned = 0;
     let failed = 0;
     try {
-      for (let i = 0; i < targets.length; i += 8) {
-        const chunk = targets.slice(i, i + 8);
+      for (let i = 0; i < targets.length; i += 2) {
+        const chunk = targets.slice(i, i + 2);
         const data = await api('/api/browse/scan', {
           method: 'POST',
           body: { ids: chunk.map((item) => item.id), quick: true },

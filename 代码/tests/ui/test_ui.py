@@ -1,7 +1,16 @@
 import json, os, shutil, socket, struct, subprocess, sys, time, unittest, zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-PORT = 8765
+
+
+def _pick_port():
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+# 默认用临时端口，避免和正在运行的 8765 实例冲突；需要固定端口时可设环境变量。
+PORT = int(os.environ.get("PIXIV_UI_TEST_PORT", "0") or 0) or _pick_port()
 URL = f"http://127.0.0.1:{PORT}"
 FIXTURE = os.path.join(os.path.dirname(ROOT), "输出", "__uitest__")
 try:
@@ -33,7 +42,8 @@ def setUpModule():
     with open(os.path.join(folder, "info.json"), "w", encoding="utf-8") as f:
         json.dump({"id": 700000001, "title": "测试作品", "author": {"id": 1, "name": "测试作者"}, "tags": ["AIイラスト"], "page_count": 1, "type": "illust"}, f, ensure_ascii=False)
     global server
-    server = subprocess.Popen([sys.executable, "server.py"], cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    server = subprocess.Popen([sys.executable, "server.py", "--port", str(PORT)], cwd=ROOT,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     for _ in range(40):
         try:
             socket.create_connection(("127.0.0.1", PORT), 0.3).close()
@@ -145,11 +155,6 @@ class UI(Base):
             g = self.page(w, 760)
             self.assertFalse(g.evaluate("document.documentElement.scrollWidth>innerWidth"), f"{w}px 出现横向滚动")
 
-
-if __name__ == "__main__":
-    unittest.main()
-
-
 class UI2(Base):
     """第二批界面检查：遮罩模糊、合并的透明度、展开键、右键菜单设置页。"""
 
@@ -218,7 +223,7 @@ class UI3(Base):
         g.click("#favTopBtn")
         g.wait_for_timeout(500)
         self.assertTrue(g.locator(".tb-tab", has_text="收藏的作品").count() == 1)
-        g.click("#browseTopBtn")
+        g.click("#browseTopEntryBtn")
         g.wait_for_timeout(500)
         self.assertTrue(g.locator(".tb-tab", has_text="逛逛").count() == 1)
 
@@ -293,3 +298,7 @@ class UI4(Base):
         g.click(".mk-btn")
         g.wait_for_timeout(300)
         self._ctx(g, ".bm >> nth=0", ["打开", "改名", "删除书签"])
+
+
+if __name__ == "__main__":
+    unittest.main()
