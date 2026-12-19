@@ -17,6 +17,8 @@ class FakeClient:
 
     def __init__(self):
         self.calls = []
+        self.api_calls = []
+        self.user = {"id": 42}
 
     def ensure_token(self):
         pass
@@ -28,6 +30,10 @@ class FakeClient:
     def user_follow_add(self, user_id, restrict="public", budget=None):
         self.calls.append(("follow", user_id, restrict))
         return {}
+
+    def api_get(self, url, params=None, budget=None):
+        self.api_calls.append((url, dict(params or {})))
+        return {"illusts": [], "next_url": ""}
 
 
 class SocialTest(unittest.TestCase):
@@ -56,6 +62,19 @@ class SocialTest(unittest.TestCase):
         with self.assertRaises(server.PixivError) as ctx:
             server.api_bookmark({"id": 0})
         self.assertEqual(ctx.exception.status, 400)
+
+    def test_bookmark_list_can_read_private(self):
+        result = server.api_pbm({"restrict": "private", "next": "99"})
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["restrict"], "private")
+        url, params = self.client.api_calls[-1]
+        self.assertTrue(url.endswith("/v1/user/bookmarks/illust"))
+        self.assertEqual(params["restrict"], "private")
+        self.assertEqual(params["max_bookmark_id"], "99")
+
+    def test_bookmark_list_defaults_to_public(self):
+        server.api_pbm({})
+        self.assertEqual(self.client.api_calls[-1][1]["restrict"], "public")
 
     def test_follow_author(self):
         result = server.api_user_follow({"user_id": 42})

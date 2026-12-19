@@ -2652,7 +2652,7 @@ def api_bookmark(payload):
 
 
 def api_pbm(payload):
-    """P 站收藏：取消收藏，或分页读取自己的公开收藏。"""
+    """P 站收藏：取消收藏，或分页读取自己的公开 / 私密收藏。"""
     _ensure_client_token()
     if payload.get("action") == "remove":
         work_id = _int(payload.get("id"), 0)
@@ -2660,14 +2660,16 @@ def api_pbm(payload):
             raise PixivError("作品 ID 无效", 400)
         STATE.client.illust_bookmark_delete(work_id, budget=ApiBudget(2))
         return {"ok": True}
-    params = {"user_id": int((STATE.client.user or {}).get("id") or 0), "restrict": "public"}
+    restrict = "private" if str(payload.get("restrict") or "").lower() == "private" else "public"
+    params = {"user_id": int((STATE.client.user or {}).get("id") or 0), "restrict": restrict}
     if not params["user_id"]:
         raise PixivError("还没有读到账号信息，请重新连接账号", 401)
     if payload.get("next"):
         params["max_bookmark_id"] = str(payload["next"])
     data = STATE.client.api_get("/v1/user/bookmarks/illust", params=params, budget=ApiBudget(2))
     query = urllib.parse.parse_qs(urllib.parse.urlsplit(data.get("next_url") or "").query)
-    return {"ok": True, "items": [build_item(i, [], 1.0, set()) for i in data.get("illusts") or []],
+    return {"ok": True, "restrict": restrict,
+            "items": [build_item(i, [], 1.0, set()) for i in data.get("illusts") or []],
             "next": (query.get("max_bookmark_id") or [""])[0]}
 
 

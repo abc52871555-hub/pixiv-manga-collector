@@ -1015,7 +1015,7 @@ window.vxTabs = (() => {
 
   // ── 书签与收藏 ──
   const store = async (key, value) => (await post('/api/store', value === undefined ? { key } : { key, value })).value;
-  let marks = [], favs = { folders: ['默认收藏夹'], items: [], set: {} };
+let marks = [], favs = { folders: ['默认收藏夹'], items: [], set: { sync: false, restrict: 'public' } };
   const shelf = drop('', 'mk-btn', () => paintMarks());
   shelf.trigger.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 3h12v18l-6-4-6 4z"/></svg>书签';
   const saveMarks = () => store('marks', marks).then(paintMarks);
@@ -1140,9 +1140,12 @@ window.vxTabs = (() => {
   }
   const saveFavs = () => store('favs', favs);
   const pbm = (body) => post('/api/pbm', body);
-  async function toPixiv(x, on) {
-    if (on) await post('/api/bookmark', { id: x.id }); else await pbm({ action: 'remove', id: x.id });
+  const syncRestrict = () => favs.set.restrict === 'private' ? 'private' : 'public';
+  async function toPixiv(x, on, restrict = syncRestrict()) {
+    if (on) await post('/api/bookmark', { id: x.id, restrict });
+    else await pbm({ action: 'remove', id: x.id });
     x.pixiv = on;
+    if (on) x.pixivRestrict = restrict; else delete x.pixivRestrict;
   }
   window.vxFav = async (item, folder = favs.folders[0]) => {
     if (favs.items.some((x) => x.id === item.id)) return;
@@ -1191,23 +1194,37 @@ window.vxTabs = (() => {
     const check = (key, title, note) => { const l = el('label'), c = el('input'); c.type = 'checkbox'; c.checked = !!favs.set[key]; c.onchange = () => { favs.set[key] = c.checked; saveFavs(); }; const t = el('span'); t.append(el('b', '', title), el('small', '', note)); l.append(c, t); return l; };
     const importer = btn('从P站导入收藏', async () => {
       try {
-        let next = '', added = 0;
+        let added = 0;
         if (!favs.folders.includes('P站收藏')) favs.folders.push('P站收藏');
-        for (let page = 0; page < 10; page++) {
-          importer.textContent = `导入中，已新增 ${added}`;
-          const data = await pbm({ next });
-          for (const item of data.items) {
-            const old = favs.items.find((x) => x.id === item.id);
-            if (old) old.pixiv = true; else { favs.items.push({ ...item, folder: 'P站收藏', pixiv: true, added: Date.now() }); added++; }
+        for (const restrict of ['public', 'private']) {
+          let next = '';
+          for (let page = 0; page < 10; page++) {
+            importer.textContent = `导入${restrict === 'private' ? '私密' : '公开'}收藏中，已新增 ${added}`;
+            const data = await pbm({ next, restrict });
+            for (const item of data.items) {
+              const old = favs.items.find((x) => x.id === item.id);
+              if (old) { old.pixiv = true; old.pixivRestrict = restrict; }
+              else {
+                favs.items.push({ ...item, folder: 'P站收藏', pixiv: true, pixivRestrict: restrict, added: Date.now() });
+                added++;
+              }
+            }
+            next = data.next; if (!next) break;
           }
-          next = data.next; if (!next) break;
         }
-        importer.textContent = `导入完成，新增 ${added}`; again();
+        importer.textContent = `导入完成（含私密），新增 ${added}`; again();
       } catch (e) { importer.textContent = '导入失败，点此重试'; window.vxFail(e); }
     }, 'btn btn-outline btn-sm');
     panel.onclick = (e) => { if (e.target === panel) panel.close(); };
-    panel.append(el('strong', '', '收藏设置'), btn('完成', () => panel.close(), 'btn btn-primary btn-sm fv-ok'),check('sync', '自动同步到P站', '开启后：收藏时同时加到P站，移除时同时取消。关闭后只改本机。'),
-      importer, el('small', '', '导入只新增和标记，不删除任何收藏。每次最多约 300 个。'));
+    const syncMode = el('select', 'fv-restrict');
+    syncMode.add(new Option('公开（P站收藏夹可见）', 'public'));
+    syncMode.add(new Option('私密（仅自己可见）', 'private'));
+    syncMode.value = syncRestrict();
+    syncMode.onchange = () => { favs.set.restrict = syncMode.value; saveFavs(); };
+    const syncModeRow = el('label', 'fv-sync-mode');
+    syncModeRow.append(el('span', '', '同步方式'), syncMode);
+    panel.append(el('strong', '', '收藏设置'), btn('完成', () => panel.close(), 'btn btn-primary btn-sm fv-ok'),check('sync', '自动同步到P站', '开启后按下面的方式同步（公开 / 私密）；移除时同时取消。关闭后只改本机。'),
+      syncModeRow, importer, el('small', '', '从 P 站导入会同时读取公开和私密收藏；只新增和标记，不删除任何本地收藏。'));
     const each = (fn) => async (list, reload) => { for (const x of list) await fn(x); await saveFavs(); paintChips(); reload(); };
     const move = el('select', 'fv-move');
     paintChips();
@@ -1216,7 +1233,8 @@ window.vxTabs = (() => {
       const s = sel.length > 1 ? `（${sel.length}）` : '';
       return [
         favs.folders.map((f) => ({ label: `移到「${f}」${s}`, disabled: sel.every((x) => x.folder === f), run: () => each((x) => { x.folder = f; })(sel, reload) })),
-        [{ label: `同步到 P 站${s}`, run: () => each((x) => toPixiv(x, true))(sel, reload) },
+        [{ label: `同步到 P 站（公开）${s}`, run: () => each((x) => toPixiv(x, true, 'public'))(sel, reload) },
+         { label: `同步到 P 站（私密）${s}`, run: () => each((x) => toPixiv(x, true, 'private'))(sel, reload) },
          { label: `从 P 站取消${s}`, disabled: !sel.some((x) => x.pixiv), run: () => each((x) => toPixiv(x, false))(sel, reload) }],
         [{ label: `移除收藏${s}`, danger: true, run: () => each(async (x) => { if (favs.set.sync && x.pixiv) await toPixiv(x, false); favs.items = favs.items.filter((y) => y !== x); })(sel, reload) }],
       ];
@@ -1235,7 +1253,8 @@ window.vxTabs = (() => {
           }
           return `已复制 ${r.copied} 张，跳过 ${r.skipped} 张${r.missing.length ? `，未下载 ${r.missing.length} 个` : ''}`;
         }],
-        ['同步到P站', each((x) => toPixiv(x, true))],
+        ['同步到P站（公开）', each((x) => toPixiv(x, true, 'public'))],
+        ['同步到P站（私密）', each((x) => toPixiv(x, true, 'private'))],
         ['从P站取消', each((x) => toPixiv(x, false))],
         ['移除收藏', each(async (x) => { if (favs.set.sync && x.pixiv) await toPixiv(x, false); favs.items = favs.items.filter((y) => y !== x); })],
       ],
@@ -1251,7 +1270,12 @@ window.vxTabs = (() => {
     if (m) openMark(m);
   };
 
-  Promise.all([store('marks'), store('favs')]).then(([a, b]) => { marks = a || []; favs = { set: {}, ...(b || favs) }; poll(); });
+  Promise.all([store('marks'), store('favs')]).then(([a, b]) => {
+    marks = a || [];
+    favs = { set: {}, ...(b || favs) };
+    favs.set = { sync: false, restrict: 'public', ...(favs.set || {}) };
+    poll();
+  });
 
   // 看图界面里的收藏按钮（下载库的作品也能加进来）
   addEventListener('vx-work', ({ detail }) => {

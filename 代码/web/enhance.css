@@ -413,6 +413,19 @@ body.ui-cards .toast,.toast{background-color:var(--toast-bg,#2b2722);color:var(-
   .library-card[data-st="3"]::before,
   .scan-hit::before { animation: none; }
 }
+
+.fv-sync-mode {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 10px 0;
+  font-size: 13px;
+}
+.fv-sync-mode select {
+  width: auto;
+  min-width: 190px;
+}
 .tb-tab:hover:not(.on){background-color:var(--s-panel)}
 .library-card-tags{background:transparent}
 
