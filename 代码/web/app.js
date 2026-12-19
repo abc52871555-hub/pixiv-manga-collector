@@ -4437,7 +4437,7 @@
       const existing = new Set(state.items.map((item) => item.id));
       state.items = state.items.concat(incoming.filter((item) => !existing.has(item.id)));
       incoming.forEach((item) => {
-        if (!state.picked.has(item.id)) state.picked.set(item.id, true);
+        if (!state.picked.has(item.id)) state.picked.set(item.id, false);
       });
     }
     renderGrid();
@@ -4700,6 +4700,15 @@
 
   window.vxSnapshot = () => ({ items: state.items || [], payload: currentPreviewPayload() });
   window.vxToast = showToast;
+  window.vxClearMainSelection = () => {
+    state.picked = new Map();
+    syncSelectAll();
+    updateDownloadButton();
+  };
+  window.vxClearLibrarySelection = () => {
+    state.library.selected.clear();
+    renderLibrary();
+  };
   addEventListener('vx-open', (e) => openBrowseViewer(e.detail));
 
   function closeBrowseWindow() {
