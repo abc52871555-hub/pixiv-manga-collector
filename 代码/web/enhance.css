@@ -443,7 +443,10 @@ dialog.top-panel[open]{animation:tb-fade .18s ease-out}
 dialog.top-panel::backdrop{display:none}
 dialog.top-panel hr{display:none}dialog.top-panel .settings-tabs,dialog.top-panel [role=tablist]{margin-bottom:0}dialog.top-panel [role=tabpanel],dialog.top-panel .tab-panel{border-top:0}
 dialog.top-panel .key-dialog-section{border-top:0;padding-top:6px}
-.check-box:not(.is-on){background-color:var(--s-btn)}
+.check-box{background-color:var(--s-btn)}
+.check input:checked + .check-box{background-color:color-mix(in srgb,var(--accent) calc(var(--ui-button-alpha,1)*100%),transparent);border-color:var(--accent)}
+.check input:checked + .check-box::after{border-left-color:var(--paper-bright);border-bottom-color:var(--paper-bright)}
+.check input:indeterminate + .check-box{background-color:var(--accent-soft);border-color:var(--accent)}
 .settings-tabs button.is-active{background-color:var(--s-btn)}
 
 
@@ -501,3 +504,26 @@ dialog.top-panel.is-max{top:var(--tb-bottom,48px)!important;left:0!important;wid
   border-left-color: #fff !important;
   border-bottom-color: #fff !important;
 }
+
+/* MCP 接入设置 */
+.mcp-switch-row { align-items: center; gap: 12px; margin: 4px 0 10px; }
+.mcp-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 2px 0 8px; }
+.mcp-preview {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--s-deep);
+  color: var(--ink-soft);
+  font: 12px/1.55 Consolas, "Cascadia Mono", monospace;
+  user-select: text;
+}
+.mcp-help { margin-top: 10px; font-size: 13px; color: var(--ink-soft); }
+.mcp-help summary { cursor: pointer; color: var(--ink); font-weight: 600; }
+.mcp-help ol { margin: 8px 0 0 20px; padding: 0; line-height: 1.85; }
+.mcp-help code { font-family: Consolas, "Cascadia Mono", monospace; font-size: 12px; background: transparent; border: 0; padding: 0; }
+#mcpToken, #mcpUrl { font-family: Consolas, "Cascadia Mono", monospace; font-size: 12px; }

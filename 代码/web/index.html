@@ -563,6 +563,7 @@
       <button type="button" class="is-active" data-settings-tab="account" role="tab" aria-selected="true">账号</button>
       <button type="button" data-settings-tab="menus" role="tab" aria-selected="false">右键菜单</button>
       <button type="button" data-settings-tab="interaction" role="tab" aria-selected="false">交互</button>
+      <button type="button" data-settings-tab="mcp" role="tab" aria-selected="false">MCP 接入</button>
     </div>
 
     <section class="key-dialog-section" id="settingsAccount" data-settings-panel="account">
@@ -676,6 +677,51 @@
         <span>鼠标移到顶栏「筛选 / 扫描设置 / 设置 / 外观」上时自动展开</span>
       </label>
       <p class="field-note">关闭后需要点击按钮才会展开；浮层仍然可以移动到里面操作，离开后收起。</p>
+    </section>
+
+    <section class="key-dialog-section" id="settingsMcp" data-settings-panel="mcp" hidden>
+      <h3>MCP 接入</h3>
+      <p class="field-note">让支持 Model Context Protocol 的 AI 客户端接入本程序：搜索 / 逛逛 Pixiv 作品、查看详情、加入下载队列、查看下载进度和本机作品库。</p>
+      <div class="row-between mcp-switch-row">
+        <label class="check">
+          <input type="checkbox" id="mcpEnabled">
+          <span class="check-box" aria-hidden="true"></span>
+          <span>允许 AI 接入（MCP 服务）</span>
+        </label>
+        <span class="hint" id="mcpState">读取中…</span>
+      </div>
+      <div class="field">
+        <label for="mcpUrl">MCP 地址（Streamable HTTP）</label>
+        <div class="input-row">
+          <input id="mcpUrl" type="text" readonly autocomplete="off" spellcheck="false">
+          <button class="btn btn-outline btn-sm" id="mcpCopyUrl" type="button">复制地址</button>
+        </div>
+      </div>
+      <div class="field">
+        <label for="mcpToken">访问 Token</label>
+        <div class="input-row">
+          <input id="mcpToken" type="text" readonly autocomplete="off" spellcheck="false">
+          <button class="btn btn-outline btn-sm" id="mcpCopyToken" type="button">复制</button>
+          <button class="btn btn-quiet btn-sm" id="mcpRotate" type="button">重新生成</button>
+        </div>
+      </div>
+      <div class="mcp-actions">
+        <button class="btn btn-outline btn-sm" id="mcpCopyHttp" type="button">复制 HTTP 配置</button>
+        <button class="btn btn-outline btn-sm" id="mcpCopyStdio" type="button">复制 stdio 配置</button>
+        <button class="btn btn-quiet btn-sm" id="mcpCopyUrlToken" type="button">复制含 Token 的地址</button>
+      </div>
+      <pre class="mcp-preview" id="mcpPreview" tabindex="0"></pre>
+      <p class="field-note">Token 相当于密码，只存在本机，不要发给别人；重新生成后旧 Token 立即失效。MCP 只监听 127.0.0.1。</p>
+      <details class="mcp-help">
+        <summary>怎么在 AI 客户端里接入？</summary>
+        <ol>
+          <li>打开上面的开关。</li>
+          <li>客户端支持 Streamable HTTP：填 MCP 地址，并在请求头加 <code>Authorization: Bearer Token</code>。</li>
+          <li>客户端不能加请求头：用「复制含 Token 的地址」，把 Token 放在 URL 的 <code>?k=</code> 后面。</li>
+          <li>客户端只支持 stdio：复制「stdio 配置」，粘贴到客户的 MCP 配置里（会调用本机 <code>mcp_bridge.py</code>）。</li>
+          <li>保持本程序运行，让 AI 调用工具即可：搜索、逛逛、作品详情、下载、下载状态 / 控制、本机作品库。</li>
+        </ol>
+      </details>
     </section>
   </div>
 </dialog>

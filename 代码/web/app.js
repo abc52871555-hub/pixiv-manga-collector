@@ -892,7 +892,7 @@
     const tabs = document.querySelectorAll('#appSettings [data-settings-tab]');
     const panels = document.querySelectorAll('#appSettings [data-settings-panel]');
     if (!tabs.length) return;
-    const safe = ['account', 'menus', 'interaction'].includes(name) ? name : 'account';
+    const safe = ['account', 'menus', 'interaction', 'mcp'].includes(name) ? name : 'account';
     tabs.forEach((tab) => {
       const on = tab.dataset.settingsTab === safe;
       tab.classList.toggle('is-active', on);
@@ -1115,6 +1115,72 @@
         tab.addEventListener('click', () => showSettingsTab(tab.dataset.settingsTab));
       });
     }
+  }
+
+  function bindMcpSettings() {
+    const box = document.getElementById('settingsMcp');
+    if (!box) return;
+    const enabled = document.getElementById('mcpEnabled');
+    const status = document.getElementById('mcpState');
+    const urlInput = document.getElementById('mcpUrl');
+    const tokenInput = document.getElementById('mcpToken');
+    const preview = document.getElementById('mcpPreview');
+    const rotate = document.getElementById('mcpRotate');
+    const httpConfig = () => JSON.stringify({
+      mcpServers: { 'pixiv-local': { type: 'http', url: info.url, headers: { Authorization: `Bearer ${info.token}` } } },
+    }, null, 2);
+    const stdioConfig = () => JSON.stringify({
+      mcpServers: { 'pixiv-local': { command: 'python', args: [info.bridge, '--url', info.url, '--token', info.token] } },
+    }, null, 2);
+    let info = null;
+    const render = (data) => {
+      info = data;
+      enabled.checked = Boolean(data.enabled);
+      status.textContent = data.enabled ? '已开启 · 等待 AI 连接' : '已关闭';
+      urlInput.value = data.url || '';
+      tokenInput.value = data.token || '';
+      preview.textContent = httpConfig();
+    };
+    const load = async () => {
+      try { render(await api('/api/mcp/info')); }
+      catch (err) { status.textContent = `读取失败：${err.message}`; }
+    };
+    const copy = async (text, okMessage) => {
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast(okMessage);
+      } catch {
+        showToast('复制失败，请手动选中文本框复制', 'error');
+      }
+    };
+    enabled.addEventListener('change', async () => {
+      enabled.disabled = true;
+      try {
+        const data = await api('/api/mcp/enabled', { method: 'POST', body: { enabled: enabled.checked } });
+        render(data);
+        showToast(data.enabled ? 'MCP 已开启，可以复制配置给 AI 了' : 'MCP 已关闭');
+      } catch (err) {
+        enabled.checked = !enabled.checked;
+        showToast(err.message, 'error');
+      } finally { enabled.disabled = false; }
+    });
+    rotate.addEventListener('click', async () => {
+      if (!confirm('重新生成后旧 Token 会立即失效，AI 客户端里的旧配置也会连不上。继续吗？')) return;
+      rotate.disabled = true;
+      try {
+        render(await api('/api/mcp/rotate', { method: 'POST', body: {} }));
+        showToast('Token 已更新，请重新复制配置给 AI');
+      } catch (err) { showToast(err.message, 'error'); }
+      finally { rotate.disabled = false; }
+    });
+    document.getElementById('mcpCopyUrl').addEventListener('click', () => copy(info?.url, 'MCP 地址已复制'));
+    document.getElementById('mcpCopyUrlToken').addEventListener('click', () => copy(info?.url_with_token, '含 Token 的 MCP 地址已复制'));
+    document.getElementById('mcpCopyToken').addEventListener('click', () => copy(info?.token, 'MCP Token 已复制'));
+    document.getElementById('mcpCopyHttp').addEventListener('click', () => copy(info && httpConfig(), 'HTTP 配置已复制'));
+    document.getElementById('mcpCopyStdio').addEventListener('click', () => copy(info && stdioConfig(), 'stdio 配置已复制'));
+    document.querySelector('[data-settings-tab="mcp"]')?.addEventListener('click', load);
+    load();
   }
 
   /* ── 左栏：分组切换 + 折叠 ─────────────────────── */
@@ -8226,6 +8292,7 @@
     bindIdAction();
     bindStopAll();
     bindAppSettings();
+    bindMcpSettings();
     setupAppearancePanel();
     bindRailNav();
     bindFilterCollapse();

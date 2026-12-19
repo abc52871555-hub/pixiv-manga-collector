@@ -21,6 +21,7 @@
 - **扫描增强**：模型系列筛选（Anima / SDXL 系）、目标命中数、最大检查数、命中后下载整本、丢弃未命中、下载到库后的持久扫描记录；支持 ComfyUI / A1111 参数摘要。
 - **外观与操作**：深色 / 浅色主题、Ctrl+K 命令面板、粘贴 Pixiv 链接、内置樱花背景、记住标签页与筛选状态。
 - **筛选入口**：筛选与下载条件从左侧栏挪到顶栏「筛选」浮层，随时可开；扫描状态和相关推荐按钮仍留在左栏。
+- **MCP 接入**：设置里可以打开 MCP 服务，让 AI 客户端搜索 / 逛逛作品、查看详情、加入下载队列、查看进度和本机作品库；支持 Streamable HTTP 与 stdio 桥接。
 
 ## 程序结构
 
@@ -348,6 +349,19 @@ python library_layout.py --root ..\输出 --apply --verify                 # 迁
 - 命中浏览器通知。
 
 设置保存到 `代码/settings.json`，日志在 `输出/logs/app.log`。
+
+## MCP 接入（让 AI 使用本程序）
+
+右上角「设置 → MCP 接入」：
+
+- 打开「允许 AI 接入」；
+- 复制 MCP 地址与 Token；
+- 支持 Streamable HTTP 的 AI 客户端填地址，请求头加 `Authorization: Bearer <Token>`；
+- 只支持 stdio 的客户端，复制「stdio 配置」，会调用 `代码/mcp_bridge.py`；
+- 「重新生成」会让旧 Token 立即失效，需要把新配置重新贴给 AI 客户端。
+
+可用工具：搜索、逛逛、按 ID 看详情、加入下载队列、查看 / 控制下载任务、搜索本机作品库。
+MCP Token 单独保存在 `输出/.ui/mcp.json`，和网页使用的 API Token 分开，重启不变。
 
 ## 下载库
 

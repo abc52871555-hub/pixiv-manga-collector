@@ -53,6 +53,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import requests
 
 import library_index
+import mcp_http
 
 try:
     from metadata_inspect import inspect_image as _inspect_image
@@ -1234,6 +1235,18 @@ def api_save_settings(payload):
     apply_current_network()
     safe_print(f"[设置] 已保存：代理={settings['proxy_mode']}，下载超时={settings['download_timeout']}s，每批={settings['scan_batch_size']}")
     return {"ok": True, "settings": settings_snapshot()}
+
+
+def api_mcp_info(port=8765):
+    return mcp_http.info(sys.modules[__name__], port)
+
+
+def api_mcp_enabled(payload, port=8765):
+    return mcp_http.set_enabled(sys.modules[__name__], payload, port)
+
+
+def api_mcp_rotate(payload=None, port=8765):
+    return mcp_http.rotate_token(sys.modules[__name__], payload, port)
 
 
 # ---------------------------------------------------------------------------
@@ -6848,6 +6861,13 @@ class Handler(BaseHTTPRequestHandler):
             parsed = urllib.parse.urlsplit(self.path)
             path = urllib.parse.unquote(parsed.path)
             query = urllib.parse.parse_qs(parsed.query)
+            if path == "/mcp":
+                self.send_response(405)
+                self._common_headers()
+                self.send_header("Allow", "POST, DELETE")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             if path.startswith("/api/"):
                 self._guard_api(path)
                 self._handle_api_get(path, query)
@@ -6867,6 +6887,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             parsed = urllib.parse.urlsplit(self.path)
             path = urllib.parse.unquote(parsed.path)
+            query = urllib.parse.parse_qs(parsed.query)
+            if path == "/mcp":
+                self._handle_mcp_post(query)
+                return
             if not path.startswith("/api/"):
                 raise ApiError(404, "接口不存在")
             self._guard_api(path)
@@ -6881,11 +6905,47 @@ class Handler(BaseHTTPRequestHandler):
             traceback.print_exc()
             self._send_json({"ok": False, "error": f"服务器内部错误：{exc}"}, 500)
 
+    def do_DELETE(self):  # noqa: N802
+        try:
+            path = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path)
+            if path == "/mcp":
+                self.send_response(204)
+                self._common_headers()
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            self._send_json({"ok": False, "error": "接口不存在"}, 404)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
+
+    def _handle_mcp_post(self, query):
+        """MCP Streamable HTTP 入口：自己校验 MCP Token，不复用网页 api_token。"""
+        try:
+            message = self._read_json()
+        except ApiError as exc:
+            self._send_json({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": exc.message}}, 400)
+            return
+        try:
+            status, payload = mcp_http.handle_message(
+                sys.modules[__name__], message, self.headers, query, self.server.server_port
+            )
+        except Exception as exc:  # noqa: BLE001
+            traceback.print_exc()
+            status, payload = 500, {"jsonrpc": "2.0", "id": message.get("id") if isinstance(message, dict) else None,
+                                    "error": {"code": -32603, "message": f"服务器内部错误：{exc}"}}
+        if payload is None:
+            self._send_bytes(b"", "application/json; charset=utf-8", status)
+        else:
+            self._send_json(payload, status)
+
     # -- API ---------------------------------------------------------------
 
     def _handle_api_get(self, path, query):
         if path == "/api/config":
             self._send_json(api_config())
+            return
+        if path == "/api/mcp/info":
+            self._send_json(api_mcp_info(self.server.server_port))
             return
         if path == "/api/thumb":
             url = (query.get("u") or [""])[0].strip()
@@ -7113,6 +7173,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/library/delete":
             self._send_json(api_library_delete(self._read_json()))
+            return
+        if path == "/api/mcp/enabled":
+            self._send_json(api_mcp_enabled(self._read_json(), self.server.server_port))
+            return
+        if path == "/api/mcp/rotate":
+            self._send_json(api_mcp_rotate(self._read_json(), self.server.server_port))
             return
         if path == "/api/settings":
             self._send_json(api_save_settings(self._read_json()))
