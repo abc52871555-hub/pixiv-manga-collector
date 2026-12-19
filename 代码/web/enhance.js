@@ -1342,7 +1342,9 @@ window.vxTabs = (() => {
   if (lib) {
     const make = (label, path, fn) => {
       const b = document.createElement('button');
-      b.type = 'button'; b.className = lib.className; b.id = label === '逛逛' ? 'browseTopBtn' : 'favTopBtn';
+    // 注意：逛逛窗口里已有一个「回到顶部」按钮用 browseTopBtn，顶栏入口必须另起一个 id，
+    // 否则 getElementById 会拿到顶栏按钮，滚动时把它隐藏掉。
+    b.type = 'button'; b.className = lib.className; b.id = label === '逛逛' ? 'browseTopEntryBtn' : 'favTopBtn';
       b.innerHTML = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="${path}"/></svg> ${label}`;
       b.onclick = fn;
       return b;
