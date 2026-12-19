@@ -801,10 +801,10 @@ window.vxTabs = (() => {
   const $ = (id) => document.getElementById(id);
   const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; };
   const KEY = 'vx-scan';
-  const cfg = { on: true, conc: 3, untagged: false };
+  const cfg = { on: false, conc: 3, untagged: false };
   try { Object.assign(cfg, JSON.parse(localStorage.getItem(KEY)) || {}); } catch { /* 用默认值 */ }
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(cfg)); } catch { /* 忽略 */ } };
-  const known = {}, asked = new Set(), flying = new Set(), queue = [];
+  const known = {}, asked = new Set(), flying = new Set(), failed = new Map(), queue = [];
   let active = 0, total = 0, done = 0;
 
   // 状态：1 非AI　2 AI（无残留）　3 数据残留
@@ -835,8 +835,10 @@ window.vxTabs = (() => {
       try { await window.vxMemoLoad([...new Set(list.map((x) => x.id))].filter((i) => !asked.has(i))); } catch { return; }
       paint();
       if (!cfg.on) return;
+      const now = Date.now();
+      failed.forEach((until, id) => { if (until <= now) failed.delete(id); });
       for (const { c, id } of list) {
-        if (c.classList.contains('browse-card') || known[id] || flying.has(id) || !(c.dataset.ai === '1' || (cfg.untagged && c.dataset.ai === ''))) continue;
+        if (c.classList.contains('browse-card') || known[id] || flying.has(id) || failed.has(id) || !(c.dataset.ai === '1' || (cfg.untagged && c.dataset.ai === ''))) continue;
         flying.add(id); queue.push(id); total++;
       }
       pump();
@@ -847,9 +849,17 @@ window.vxTabs = (() => {
       const ids = queue.splice(0, 8);
       active++;
       window.vxPost('/api/browse/scan', { ids }).then(({ results = {} }) => {
-        for (const id of ids) { flying.delete(id); done++; const r = results[id]; if (r?.ok) known[id] = [r.ai ? 1 : 0, 0]; }
+        for (const id of ids) {
+          flying.delete(id); done++;
+          const r = results[id];
+          if (r?.ok) { known[id] = [r.ai ? 1 : 0, 0]; failed.delete(id); }
+          else failed.set(id, Date.now() + 60000);
+        }
         paint();
-      }).catch(() => ids.forEach((id) => { flying.delete(id); done++; })).finally(() => { active--; status(); pump(); });
+      }).catch(() => ids.forEach((id) => {
+        flying.delete(id); done++;
+        failed.set(id, Date.now() + 60000);
+      })).finally(() => { active--; status(); pump(); });
     }
     status();
   }
@@ -861,7 +871,7 @@ window.vxTabs = (() => {
   const panel = el('div', 'dd scan-panel');
   panel.hidden = true;
   const line = (title, node) => { const l = el('label', 'sp-row'); l.append(el('span', '', title), node); return l; };
-  const box = (key) => { const c = el('input'); c.type = 'checkbox'; c.checked = cfg[key]; c.onchange = () => { cfg[key] = c.checked; save(); refresh(); status(); }; return c; };
+  const box = (key) => { const c = el('input'); c.type = 'checkbox'; c.checked = cfg[key]; c.onchange = () => { cfg[key] = c.checked; if (key === 'on' && c.checked) failed.clear(); save(); refresh(); status(); }; return c; };
   const conc = el('select');
   for (let i = 1; i <= 5; i++) conc.add(new Option(`${i} 个`, i, false, i === cfg.conc));
   conc.onchange = () => { cfg.conc = Number(conc.value); save(); };
@@ -876,7 +886,7 @@ window.vxTabs = (() => {
   }
   panel.append(el('strong', '', '自动扫描'),
     line('开启（只扫 AI 作品，结果永久记住）', box('on')), line('同时扫描数', conc), line('也扫描没打标签的作品', box('untagged')),
-    note, local, el('p', 'hint', '快速扫描只读文件开头；下载到库的作品会做完整检查。导出的文件在“输出/导出”。'));
+    note, local, el('p', 'hint', '扫描完整第一页（含 LSB / Alpha 深扫）；下载到库的作品会再做完整检查。导出的文件在“输出/导出”。'));
   function status() {
     note.textContent = cfg.on ? (active || queue.length ? `扫描中：已完成 ${done}/${total}` : '空闲，新出现的 AI 作品会自动扫描') : '已关闭，只显示已有记录';
     btn.innerHTML = ico + (cfg.on && (active || queue.length) ? `扫描中 ${done}/${total}` : '扫描设置');
@@ -892,13 +902,11 @@ window.vxTabs = (() => {
   new MutationObserver(refresh).observe(document.body, { childList: true, subtree: true });
   addEventListener('load', () => setTimeout(() => { refresh(); watch().catch(() => {}); }, 1200));
 
-  // 逛逛里自带的扫描开关与按钮收起，统一用顶栏“扫描设置”；筛选标签改成统一的叫法
+  // 逛逛保留自己的扫描按钮和状态；这里只统一筛选标签的叫法
   const tidyBrowse = () => {
     const w = $('browseWindow');
     if (!w) return;
-    ['browseScanBtn', 'browseClearScan', 'browseScanStatus'].forEach((id) => { if ($(id)) $(id).hidden = true; });
     w.querySelectorAll('.browse-card button').forEach((b) => { if (b.textContent.trim() === '看大图') b.hidden = true; });  // 点图片就能看大图
-    w.querySelectorAll('label.check').forEach((l) => { if (/自动扫描/.test(l.textContent)) l.hidden = true; });
     w.querySelectorAll('#browseFilters button').forEach((b) => {
       const t = [...b.childNodes].find((n) => n.nodeType === 3 && n.textContent.trim());
       if (!t) return;
@@ -908,8 +916,6 @@ window.vxTabs = (() => {
     });
   };
   new MutationObserver(tidyBrowse).observe(document.body, { childList: true, subtree: true });
-  // 旧的各处手动扫描按钮收起（统一用上面的开关）
-  new MutationObserver(() => document.querySelectorAll('button').forEach((b) => { if (/扫描\s*AI\s*数据/.test(b.textContent) && !b.closest('.au-bulk')) b.hidden = true; })).observe(document.body, { childList: true, subtree: true });
 })();
 
 }

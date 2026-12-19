@@ -1,5 +1,6 @@
 """下载排队：并行数可设、暂停继续、重启后保留未完成任务。"""
 import json, os, re, shutil, sqlite3, threading
+from contextlib import nullcontext
 
 PARALLEL = [2]
 _lock = threading.RLock()
@@ -13,7 +14,9 @@ def _path(S, name):
 
 
 def _jobs(S):
-    return [j for j in list(S.STATE.jobs.values()) if hasattr(j, "works")]
+    lock = getattr(S.STATE, "jobs_lock", None)
+    with (lock or nullcontext()):
+        return [j for j in list(S.STATE.jobs.values()) if hasattr(j, "works")]
 
 
 def _save(S):
@@ -27,7 +30,9 @@ def make(S, job_id, works, opts):
     job = S.DownloadJob(job_id, works, **opts)
     job.works, job.opts, job.waiting, job.paused = works, opts, True, False
     job.phase = "queued"
-    S.STATE.jobs[job_id] = job
+    lock = getattr(S.STATE, "jobs_lock", None)
+    with (lock or nullcontext()):
+        S.STATE.jobs[job_id] = job
     return job
 
 
@@ -71,9 +76,10 @@ def api(S, payload):
     if action == "parallel":
         PARALLEL[0] = max(1, min(5, int(payload.get("n") or 2)))
     elif action == "clear":
-        for j in _jobs(S):
-            if not j.paused and j.state != "running":
-                S.STATE.jobs.pop(j.id, None)
+        with (getattr(S.STATE, "jobs_lock", None) or nullcontext()):
+            for j in _jobs(S):
+                if not j.paused and j.state != "running":
+                    S.STATE.jobs.pop(j.id, None)
     elif job is not None and hasattr(job, "works"):
         if action == "pause" and job.state == "running":
             job.paused = True
@@ -88,7 +94,8 @@ def api(S, payload):
         elif action == "delete":
             job.cancel_event.set()
             job.paused = False
-            S.STATE.jobs.pop(job.id, None)
+            with (getattr(S.STATE, "jobs_lock", None) or nullcontext()):
+                S.STATE.jobs.pop(job.id, None)
     pump(S)
     rows = []
     for j in _jobs(S):

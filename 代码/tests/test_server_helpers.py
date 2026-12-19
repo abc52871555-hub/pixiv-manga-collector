@@ -327,5 +327,35 @@ class TestRateLimiter(unittest.TestCase):
         self.assertEqual(settings["download_limit_kbps"], 102400)
 
 
+class TestResidueView(unittest.TestCase):
+    def test_shared_exposure_description(self):
+        result = server.describe_exposure(
+            {"png:text:parameters": "Steps: 20"}, ["NovelAI", "parameters"], 2,
+        )
+        self.assertEqual(result["level"], "高")
+        self.assertEqual(result["field_count"], 1)
+        self.assertEqual(result["files"], 2)
+        self.assertIn("提示词", result["summary"])
+
+    def test_illust_detail_raw_keeps_wrapper(self):
+        class FakeClient:
+            refresh_token = "fake"
+
+            def ensure_token(self):
+                return None
+
+            def illust_detail_raw(self, illust_id, budget=None):
+                return {"illust": {"id": illust_id, "title": "raw"}}
+
+        old_client = server.STATE.client
+        try:
+            server.STATE.client = FakeClient()
+            data = server.api_illust_raw("123")
+        finally:
+            server.STATE.client = old_client
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["data"]["illust"]["id"], 123)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

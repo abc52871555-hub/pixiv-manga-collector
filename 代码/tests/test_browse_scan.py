@@ -83,6 +83,10 @@ class BrowseScanTest(unittest.TestCase):
         self.assertTrue(entry["ai"])
         self.assertIn("novelai", entry["markers"])
         self.assertEqual(entry["field_count"], 1)
+        detail = entry["detail"]
+        self.assertEqual(detail["fields"], {"png:text:parameters": "1girl"})
+        self.assertIn("parameters", detail["markers"])
+        self.assertEqual(detail["exposure"]["level"], "高")
         self.assertEqual(result["scanned"], 1)
 
     def test_clean_work_is_not_flagged(self):
@@ -157,6 +161,25 @@ class BrowseScanTest(unittest.TestCase):
         self.assertFalse(result["results"]["777"]["ok"])
         self.assertIn("作品不存在", result["results"]["777"]["error"])
         self.assertTrue(result["results"]["888"]["ok"])
+
+    def test_scan_reads_full_file_and_returns_detail(self):
+        calls = []
+        old_fetch = server._scan_fetch_bytes
+        old_inspect = server._inspect_image
+        try:
+            def fake_fetch(url, **kwargs):
+                calls.append(kwargs)
+                return b"\x89PNG\r\n\x1a\nfull"
+
+            server._scan_fetch_bytes = fake_fetch
+            server._inspect_image = fake_inspect(True)
+            entry = server._scan_and_inspect(999, "https://i.pximg.net/img/999_p0.png")
+        finally:
+            server._scan_fetch_bytes = old_fetch
+            server._inspect_image = old_inspect
+        self.assertEqual(calls, [{}])
+        self.assertIn("detail", entry)
+        self.assertEqual(entry["detail"]["fields"], {"png:text:parameters": "1girl"})
 
 
 if __name__ == "__main__":
