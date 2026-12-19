@@ -598,14 +598,17 @@ def _parse_png(data, notes, budget=None, state=None):
                 keyword, text = _png_text(payload)
                 if text:
                     fields.append(("png:text:%s" % keyword, keyword, text[:MAX_FIELD_CHARS]))
+                    _remember_full(keyword, text)
             elif ctype == b"zTXt":
                 keyword, text = _png_ztxt(payload, notes, budget=budget)
                 if text:
                     fields.append(("png:ztxt:%s" % keyword, keyword, text[:MAX_FIELD_CHARS]))
+                    _remember_full(keyword, text)
             elif ctype == b"iTXt":
                 keyword, text = _png_itxt(payload, notes, budget=budget)
                 if text:
                     fields.append(("png:itxt:%s" % keyword, keyword, text[:MAX_FIELD_CHARS]))
+                    _remember_full(keyword, text)
             elif ctype == b"eXIf":
                 tiff = payload
                 if tiff.startswith(b"Exif\x00\x00"):
@@ -1906,7 +1909,7 @@ def _inspect(path, deep=True):
     )
 
 
-def inspect_image(path, deep=True):
+def _inspect_image_impl(path, deep=True):
     """检查一张图片的文本元数据与 AI 生成残留。
 
     参数:
@@ -1932,3 +1935,78 @@ if __name__ == "__main__":  # 简易命令行自测
         targets = ["."]
     for target in targets:
         print(json.dumps(inspect_image(target), ensure_ascii=False, indent=2))
+
+
+# ── 完整提示词摘要（字段显示被截断到 4000 字，工作流提示词常常更长）──
+import json as _json
+import threading as _threading
+
+_tl = _threading.local()
+
+
+def _remember_full(keyword, text):
+    full = getattr(_tl, "full", None)
+    if full is not None and keyword in ("prompt", "parameters") and len(text) < 600000:
+        full[keyword] = text
+
+
+def _comfy_text(graph, link, depth=0):
+    """沿着条件连线找到提示词文字。"""
+    if isinstance(link, str):
+        return link
+    if not (isinstance(link, list) and link) or depth > 4:
+        return ""
+    node = graph.get(str(link[0])) or {}
+    inputs = node.get("inputs") or {}
+    if isinstance(inputs.get("text"), (str, list)):
+        return _comfy_text(graph, inputs["text"], depth + 1)
+    parts = [_comfy_text(graph, v, depth + 1) for v in inputs.values() if isinstance(v, list)]
+    return "\n".join(p for p in parts if p)
+
+
+def summarize_params(full):
+    """把 WebUI 或 ComfyUI 的提示词整理成统一的字段。"""
+    a1111 = full.get("parameters") or ""
+    if "Steps:" in a1111:
+        cut = a1111.rfind("Steps:")
+        prompt, _, negative = a1111[:cut].partition("Negative prompt:")
+        kv = dict(re.findall(r"(?:^|, )([A-Za-z ]+): ([^,\n]+)", a1111[cut:]))
+        return {"kind": "a1111", "positive": prompt.strip(), "negative": negative.strip(), "model": kv.get("Model", ""),
+                "sampler": kv.get("Sampler", ""), "steps": kv.get("Steps", ""), "cfg": kv.get("CFG scale", ""),
+                "seed": kv.get("Seed", ""), "size": kv.get("Size", ""), "loras": []}
+    try:
+        graph = _json.loads(full.get("prompt") or "")
+    except ValueError:
+        return None
+    if not isinstance(graph, dict):
+        return None
+    out = {"kind": "comfyui", "positive": "", "negative": "", "model": "", "sampler": "", "steps": "", "cfg": "", "seed": "", "size": "", "loras": []}
+    for node in graph.values():
+        ins = node.get("inputs") or {}
+        for key in ("ckpt_name", "unet_name"):
+            if isinstance(ins.get(key), str) and not out["model"]:
+                out["model"] = ins[key]
+        if isinstance(ins.get("lora_name"), str) and ins["lora_name"] not in out["loras"]:
+            out["loras"].append(ins["lora_name"])
+        if "positive" in ins and "negative" in ins and not out["positive"]:
+            out["positive"] = _comfy_text(graph, ins["positive"]).strip()
+            out["negative"] = _comfy_text(graph, ins["negative"]).strip()
+            seed = ins.get("seed", ins.get("noise_seed", ""))
+            out.update(sampler=" / ".join(str(ins[k]) for k in ("sampler_name", "scheduler") if isinstance(ins.get(k), str)),
+                       steps=str(ins.get("steps", "")), cfg=str(ins.get("cfg", "")), seed=str(seed) if not isinstance(seed, list) else "")
+        if "width" in ins and "height" in ins and not out["size"] and isinstance(ins["width"], int):
+            out["size"] = f"{ins['width']}x{ins['height']}"
+    return out if out["positive"] or out["model"] else None
+
+
+def inspect_image(path, deep=True):
+    _tl.full = {}
+    try:
+        result = _inspect_image_impl(path, deep=deep)
+        if isinstance(result, dict) and _tl.full:
+            summary = summarize_params(_tl.full)
+            if summary:
+                result["summary"] = {k: (v[:8000] if isinstance(v, str) else v) for k, v in summary.items()}
+        return result
+    finally:
+        _tl.full = None

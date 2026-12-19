@@ -60,7 +60,7 @@ class BrowseScanTest(unittest.TestCase):
         server.STATE.key_data = {"refresh_token": "fake-token"}
         self.fetches = []
 
-        def fake_fetch(url, timeout=20):
+        def fake_fetch(url, **_kwargs):
             self.fetches.append(url)
             if "boom" in url:
                 raise server.PixivError("下载失败：HTTP 403", 502)
