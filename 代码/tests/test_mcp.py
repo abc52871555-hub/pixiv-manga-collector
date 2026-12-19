@@ -58,28 +58,36 @@ class McpTest(unittest.TestCase):
         status, body = self.rpc("tools/list", {})
         self.assertEqual(status, 200)
         names = [tool["name"] for tool in body["result"]["tools"]]
-        self.assertIn("pixiv_search", names)
-        self.assertIn("pixiv_download", names)
-        self.assertIn("pixiv_library", names)
-        self.assertEqual(len(names), len(set(names)))
+        self.assertEqual(names, ["pixiv"])
+        schema = body["result"]["tools"][0]["inputSchema"]
+        self.assertIn("action", schema["properties"])
+
+    def test_help_is_on_demand(self):
+        mcp_http.set_enabled(server, {"enabled": True})
+        status, body = self.rpc("tools/call", {"name": "pixiv", "arguments": {"action": "help", "args": {"topic": "search"}}})
+        self.assertEqual(status, 200)
+        detail = json.loads(body["result"]["content"][0]["text"])
+        self.assertEqual(detail["action"], "search")
+        self.assertIn("tags", detail["args"]["properties"])
 
     def test_search_tool_calls_preview(self):
         mcp_http.set_enabled(server, {"enabled": True})
-        fake = {"ok": True, "mode": "tag", "items": [{"id": 1, "title": "测试图", "author": {"name": "a"}}],
+        fake = {"ok": True, "mode": "tag", "items": [{"id": 1, "title": "测试图", "author": {"name": "a"}, "tags": ["x"], "bookmarks": 99}],
                 "seed": {}, "stats": {}, "warnings": [], "errors": [], "next_cursor": "", "exhausted": True}
         with mock.patch.object(server, "do_preview", return_value=fake) as preview:
-            status, body = self.rpc("tools/call", {"name": "pixiv_search", "arguments": {"tags": ["風景"], "limit": 3}})
+            status, body = self.rpc("tools/call", {"name": "pixiv", "arguments": {"action": "search", "args": {"tags": ["風景"], "limit": 3}}})
         self.assertEqual(status, 200)
         self.assertFalse(body["result"]["isError"])
         payload = json.loads(body["result"]["content"][0]["text"])
         self.assertEqual(payload["items"][0]["title"], "测试图")
+        self.assertNotIn("tags", payload["items"][0])
         self.assertEqual(preview.call_args.args[0]["mode"], "tag")
         self.assertEqual(preview.call_args.args[0]["limit"], 3)
 
     def test_download_tool_queues_ids(self):
         mcp_http.set_enabled(server, {"enabled": True})
         with mock.patch.object(server, "api_download", return_value={"ok": True, "job_id": "abc", "new": 1}) as dl:
-            status, body = self.rpc("tools/call", {"name": "pixiv_download", "arguments": {"ids": [123], "pages_limit": 2}})
+            status, body = self.rpc("tools/call", {"name": "pixiv", "arguments": {"action": "download", "args": {"ids": [123], "pages_limit": 2}}})
         self.assertEqual(status, 200)
         self.assertFalse(body["result"]["isError"])
         self.assertEqual(dl.call_args.args[0]["ids"], [123])

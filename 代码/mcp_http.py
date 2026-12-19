@@ -129,7 +129,7 @@ def handle_message(S, message, headers, query, port=8765):
                 "protocolVersion": requested or _DEFAULT_PROTOCOL,
                 "capabilities": {"tools": {"listChanged": False}},
                 "serverInfo": {"name": _SERVER_NAME, "version": S.APP_VERSION},
-                "instructions": "本机 Pixiv 漫画采集器的 MCP 接口。可搜索/浏览作品、查看详情、加入下载队列、查看进度和本地作品库。",
+                "instructions": "只有一个 pixiv 工具。先用 action=help 查看 action 与参数；search/browse 只返回精简列表，detail 才返回完整详情。",
             },
         }
     if method == "ping":
@@ -145,12 +145,11 @@ def handle_message(S, message, headers, query, port=8765):
     if method == "tools/call":
         name = str(params.get("name") or "")
         arguments = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
-        handler = _HANDLERS.get(name)
-        if handler is None:
+        if name != "pixiv":
             return 200, _error(request_id, -32602, f"未知的 MCP 工具：{name}")
         try:
-            result = handler(S, arguments)
-            text = json.dumps(result, ensure_ascii=False, indent=2)
+            result = _call_pixiv(S, arguments)
+            text = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
             return 200, {"jsonrpc": "2.0", "id": request_id, "result": {
                 "content": [{"type": "text", "text": text}],
                 "isError": False,
@@ -171,7 +170,7 @@ def _obj_any(description):
     return {"anyOf": [{"type": "array", "items": {"type": "string"}}, {"type": "string"}], "description": description}
 
 
-def _tools():
+def _tool_specs():
     return [
         {
             "name": "pixiv_status",
@@ -288,6 +287,22 @@ def _tools():
     ]
 
 
+def _tools():
+    """MCP 常驻工具只暴露一个总入口，参数细节用 action=help 按需取。"""
+    return [{
+        "name": "pixiv",
+        "description": "本机 Pixiv 漫画采集器。action: help/search/browse/detail/download/status/control/library。先调 action=help 看用法，搜索默认只回精简结果，别把详情塞满上下文。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "description": "操作名；help 查看所有 action 和参数"},
+                "args": {"type": "object", "description": "该 action 的参数（action=help 可查）"},
+            },
+            "required": ["action"],
+        },
+    }]
+
+
 def _clean_item(item):
     if not isinstance(item, dict):
         return item
@@ -309,26 +324,44 @@ def _clean_user(user):
     return {k: user[k] for k in keys if user.get(k) is not None}
 
 
+def _brief_item(item):
+    """搜索/逛逛/作品库的默认输出：只留定位作品所需的最小字段。"""
+    author = item.get("author") if isinstance(item.get("author"), dict) else {}
+    return {
+        "id": item.get("id"),
+        "title": item.get("title") or "",
+        "author": author.get("name") or "",
+        "type": item.get("type") or "",
+        "pages": item.get("page_count") or 0,
+        "r18": bool(item.get("x_restrict")),
+        "downloaded": bool(item.get("already_downloaded")),
+    }
+
+
 def _preview_result(result):
     items = result.get("items") or []
     out = {
-        "mode": result.get("mode"),
         "count": len(items),
-        "items": [_clean_item(x) for x in items],
+        "items": [_brief_item(x) for x in items],
         "next_cursor": result.get("next_cursor") or "",
-        "exhausted": bool(result.get("exhausted")),
-        "stats": result.get("stats"),
-        "warnings": result.get("warnings") or [],
-        "errors": result.get("errors") or [],
     }
+    if result.get("exhausted"):
+        out["exhausted"] = True
+    if result.get("warnings"):
+        out["warnings"] = result["warnings"]
+    if result.get("errors"):
+        out["errors"] = result["errors"]
     users = result.get("users") or []
     if users:
-        out["users"] = [_clean_user(x) for x in users]
+        out["users"] = [
+            {k: u.get(k) for k in ("id", "name", "account") if u.get(k) is not None}
+            for u in users
+        ]
     return out
 
 
 def _tool_search(S, args):
-    payload = {"mode": "tag", "tags": args.get("tags")}
+    payload = {"mode": "tag", "tags": args.get("tags") or args.get("query") or args.get("q")}
     for key in ("limit", "pages", "sort", "work_type", "r18", "r18_only", "exclude_r18g",
                 "min_bookmarks", "skip_existing", "cursor"):
         if key in args:
@@ -349,6 +382,8 @@ def _tool_browse(S, args):
 
 def _tool_get_illusts(S, args):
     ids = args.get("ids")
+    if ids is None and args.get("id") is not None:
+        ids = [args.get("id")]
     if not isinstance(ids, list) or not ids:
         raise ValueError("ids 需要是非空的整数数组")
     result = S.api_lookup({"ids": ids[:10]})
@@ -360,6 +395,8 @@ def _tool_get_illusts(S, args):
 
 def _tool_download(S, args):
     ids = args.get("ids")
+    if ids is None and args.get("id") is not None:
+        ids = [args.get("id")]
     if not isinstance(ids, list) or not ids:
         raise ValueError("ids 需要是非空的整数数组")
     payload = {"ids": ids[:500]}
@@ -406,13 +443,19 @@ def _tool_download_control(S, args):
         raise ValueError("需要 job_id 和 action（pause / resume / retry / cancel）")
     S.api_job_snapshot(job_id)  # 不存在时返回明确错误
     if action == "cancel":
-        return S.api_job_cancel(job_id)
-    return S.dlq.api(S, {"action": action, "id": job_id})
+        result = S.api_job_cancel(job_id)
+        return {"ok": bool(result.get("ok")), "job_id": job_id, "action": action}
+    data = S.dlq.api(S, {"action": action, "id": job_id})
+    row = next((j for j in data.get("jobs") or [] if j.get("id") == job_id), None)
+    return {"ok": True, "job_id": job_id, "action": action, "state": (row or {}).get("state") or ""}
 
 
 def _library_query(args):
     query = {}
-    for key in ("q", "author", "hit", "r18", "type", "sort"):
+    q = args.get("q") or args.get("query")
+    if q:
+        query["q"] = [str(q)]
+    for key in ("author", "hit", "r18", "type", "sort"):
         if args.get(key) not in (None, ""):
             query[key] = [str(args[key])]
     if args.get("limit") is not None:
@@ -431,21 +474,17 @@ def _tool_library(S, args):
     data = S.api_library(_library_query(args))
     items = []
     for x in data.get("items") or []:
-        author = x.get("author") if isinstance(x.get("author"), dict) else {}
-        exposure = x.get("exposure") if isinstance(x.get("exposure"), dict) else {}
-        items.append({
-            "id": x.get("id"), "title": x.get("title"), "type": x.get("type"),
-            "page_count": x.get("page_count"), "x_restrict": x.get("x_restrict"),
-            "bookmarks": x.get("bookmarks"), "tags": x.get("tags") or [],
-            "author": {"name": author.get("name"), "account": author.get("account")},
-            "source": x.get("source"), "hit": bool(x.get("hit")),
-            "exposure": {"level": exposure.get("level"), "summary": exposure.get("summary")},
-            "downloaded_at": x.get("downloaded_at"), "dir": x.get("dir"), "bytes": x.get("bytes"),
-        })
-    return {"total": data.get("total", 0), "offset": data.get("offset", 0), "limit": data.get("limit", 0), "items": items}
+        row = _brief_item(x)
+        row["downloaded"] = True
+        row["hit"] = bool(x.get("hit"))
+        items.append(row)
+    return {"total": data.get("total", 0), "items": items}
 
 
 def _tool_status(S, args):
+    job_id = str(args.get("job_id") or "").strip()
+    if job_id:
+        return _job_summary(S.api_job_snapshot(job_id).get("job"))
     user = S.STATE.client.user or {}
     connected = bool(user.get("name") or user.get("id") or S.STATE.key_data.get("refresh_token"))
     try:
@@ -461,28 +500,84 @@ def _tool_status(S, args):
             favs_count = len((json.load(handle) or {}).get("items") or [])
     except (OSError, ValueError, AttributeError, TypeError):
         pass
+    active = [
+        {k: j.get(k) for k in ("id", "state", "title", "count", "done", "failed") if j.get(k) is not None}
+        for j in jobs
+        if j.get("state") in ("running", "queued", "paused")
+    ]
     return {
         "connected": connected,
-        "account": {"name": user.get("name") or "", "id": user.get("id") or 0},
+        "account": user.get("name") or "",
         "version": S.APP_VERSION,
         "downloads": {
             "parallel": parallel,
             "running": sum(1 for j in jobs if j.get("state") == "running"),
             "queued": sum(1 for j in jobs if j.get("state") == "queued"),
             "paused": sum(1 for j in jobs if j.get("state") == "paused"),
-            "jobs": jobs,
+            "jobs": active[:10],
         },
         "local_favorites": favs_count,
     }
 
 
-_HANDLERS = {
-    "pixiv_status": _tool_status,
-    "pixiv_search": _tool_search,
-    "pixiv_browse": _tool_browse,
-    "pixiv_get_illusts": _tool_get_illusts,
-    "pixiv_download": _tool_download,
-    "pixiv_download_status": _tool_download_status,
-    "pixiv_download_control": _tool_download_control,
-    "pixiv_library": _tool_library,
+_ACTIONS = {
+    "search": _tool_search,
+    "browse": _tool_browse,
+    "detail": _tool_get_illusts,
+    "download": _tool_download,
+    "status": _tool_status,
+    "control": _tool_download_control,
+    "library": _tool_library,
 }
+
+_HELP_ACTIONS = {
+    "search": "pixiv_search",
+    "browse": "pixiv_browse",
+    "detail": "pixiv_get_illusts",
+    "download": "pixiv_download",
+    "status": "pixiv_download_status",
+    "control": "pixiv_download_control",
+    "library": "pixiv_library",
+}
+
+
+def _tool_help(S, args):
+    """只有 AI 主动调用 help 时，才把详细参数表放进上下文。"""
+    topic = str(args.get("topic") or args.get("action") or "").strip().lower()
+    specs = {t["name"]: t for t in _tool_specs()}
+    if not topic:
+        return {
+            "tool": "pixiv",
+            "usage": "pixiv(action='<action>', args={...})",
+            "actions": {
+                "search": "按标签搜索；返回精简列表",
+                "browse": "逛逛：推荐/排行榜/新作等；返回精简列表",
+                "detail": "按 ID 看完整详情（标签、收藏数、作者等）",
+                "download": "把作品 ID 加入下载队列",
+                "status": "下载队列概况；传 job_id 看单个任务",
+                "control": "暂停/继续/重试/取消下载任务",
+                "library": "搜索本机已下载作品库；返回精简列表",
+            },
+            "help": "pixiv(action='help', args={'topic':'search'}) 只看需要的参数表",
+        }
+    spec = specs.get(_HELP_ACTIONS.get(topic, ""))
+    if not spec:
+        return {"error": f"未知 action：{topic}", "actions": list(_HELP_ACTIONS) + ["help"]}
+    return {
+        "action": topic,
+        "description": spec.get("description") or "",
+        "args": spec.get("inputSchema") or {},
+    }
+
+
+def _call_pixiv(S, args):
+    action = str(args.get("action") or "").strip().lower()
+    inner = args.get("args")
+    if not isinstance(inner, dict):
+        inner = {k: v for k, v in args.items() if k not in ("action", "args")}
+    if action == "help":
+        return _tool_help(S, inner)
+    handler = _ACTIONS.get(action)
+    if handler is None:
+        return {"error": f"未知 action：{action}", "hint": "先调用 pixiv(action='help') 查看可用 action"}
+    return handler(S, inner)

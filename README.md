@@ -360,7 +360,8 @@ python library_layout.py --root ..\输出 --apply --verify                 # 迁
 - 只支持 stdio 的客户端，复制「stdio 配置」，会调用 `代码/mcp_bridge.py`；
 - 「重新生成」会让旧 Token 立即失效，需要把新配置重新贴给 AI 客户端。
 
-可用工具：搜索、逛逛、按 ID 看详情、加入下载队列、查看 / 控制下载任务、搜索本机作品库。
+只有一个常驻工具 `pixiv`，通过 `action` 调用：`help` / `search` / `browse` / `detail` / `download` / `status` / `control` / `library`。
+工具列表保持精简，具体参数用 `action=help` 按需查；`search` / `browse` / `library` 默认只返回精简结果（ID、标题、作者、类型、页数、R18、是否已下载），完整标签、收藏数和链接用 `detail` 再查。
 MCP Token 单独保存在 `输出/.ui/mcp.json`，和网页使用的 API Token 分开，重启不变。
 
 ## 下载库

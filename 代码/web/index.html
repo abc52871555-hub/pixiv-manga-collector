@@ -719,7 +719,7 @@
           <li>客户端支持 Streamable HTTP：填 MCP 地址，并在请求头加 <code>Authorization: Bearer Token</code>。</li>
           <li>客户端不能加请求头：用「复制含 Token 的地址」，把 Token 放在 URL 的 <code>?k=</code> 后面。</li>
           <li>客户端只支持 stdio：复制「stdio 配置」，粘贴到客户的 MCP 配置里（会调用本机 <code>mcp_bridge.py</code>）。</li>
-          <li>保持本程序运行，让 AI 调用工具即可：搜索、逛逛、作品详情、下载、下载状态 / 控制、本机作品库。</li>
+          <li>保持本程序运行，让 AI 调用 <code>pixiv</code> 工具即可：只有一个入口，先让 AI 调 <code>action=help</code> 看参数；搜索 / 逛逛默认只返回精简列表，详情再调 <code>detail</code>。</li>
         </ol>
       </details>
     </section>
