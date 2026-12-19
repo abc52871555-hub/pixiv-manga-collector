@@ -60,7 +60,7 @@ class BrowseScanTest(unittest.TestCase):
         server.STATE.key_data = {"refresh_token": "fake-token"}
         self.fetches = []
 
-        def fake_fetch(url, timeout=20):
+        def fake_fetch(url, **_kwargs):
             self.fetches.append(url)
             if "boom" in url:
                 raise server.PixivError("下载失败：HTTP 403", 502)
@@ -83,6 +83,10 @@ class BrowseScanTest(unittest.TestCase):
         self.assertTrue(entry["ai"])
         self.assertIn("novelai", entry["markers"])
         self.assertEqual(entry["field_count"], 1)
+        detail = entry["detail"]
+        self.assertEqual(detail["fields"], {"png:text:parameters": "1girl"})
+        self.assertIn("parameters", detail["markers"])
+        self.assertEqual(detail["exposure"]["level"], "高")
         self.assertEqual(result["scanned"], 1)
 
     def test_clean_work_is_not_flagged(self):
@@ -157,6 +161,50 @@ class BrowseScanTest(unittest.TestCase):
         self.assertFalse(result["results"]["777"]["ok"])
         self.assertIn("作品不存在", result["results"]["777"]["error"])
         self.assertTrue(result["results"]["888"]["ok"])
+
+    def test_scan_reads_full_file_and_returns_detail(self):
+        calls = []
+        old_fetch = server._scan_fetch_bytes
+        old_inspect = server._inspect_image
+        try:
+            def fake_fetch(url, **kwargs):
+                calls.append(kwargs)
+                return b"\x89PNG\r\n\x1a\nfull"
+
+            server._scan_fetch_bytes = fake_fetch
+            server._inspect_image = fake_inspect(True)
+            entry = server._scan_and_inspect(999, "https://i.pximg.net/img/999_p0.png")
+        finally:
+            server._scan_fetch_bytes = old_fetch
+            server._inspect_image = old_inspect
+        self.assertEqual(calls, [{}])
+        self.assertIn("detail", entry)
+        self.assertEqual(entry["detail"]["fields"], {"png:text:parameters": "1girl"})
+
+    def test_quick_partial_result_is_refetched_for_full_details(self):
+        calls = []
+        old = server._scan_and_inspect
+
+        def fake(work_id, url, quick=False):
+            calls.append(quick)
+            return {
+                "id": work_id, "ok": True, "ai": True,
+                "partial": quick,
+                "detail": {"fields": {} if quick else {"png:text:parameters": "full"}},
+            }
+
+        try:
+            server._scan_and_inspect = fake
+            quick = server.api_browse_scan({"ids": [111], "quick": True})
+            self.assertTrue(quick["results"]["111"]["partial"])
+            cached = server.api_browse_scan({"ids": [111], "quick": True})
+            self.assertTrue(cached["results"]["111"]["cached"])
+            full = server.api_browse_scan({"ids": [111]})
+            self.assertFalse(full["results"]["111"]["partial"])
+            self.assertNotIn("cached", full["results"]["111"])
+        finally:
+            server._scan_and_inspect = old
+        self.assertEqual(calls, [True, False])
 
 
 if __name__ == "__main__":

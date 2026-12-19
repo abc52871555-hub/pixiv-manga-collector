@@ -1,3 +1,4 @@
+@layer base {
 /* 下载库 */
 .library-dialog { width: 1120px; max-width: 94%; }
 .library-inner { position: relative; max-height: 88dvh; overflow-y: auto; }
@@ -423,6 +424,12 @@ body.browse-open {
   padding: 18px clamp(18px, 4vw, 56px) 22px;
   background: var(--paper);
   overflow: hidden;
+}
+
+.browse-window.top-collapsed .browse-sources,
+.browse-window.top-collapsed .browse-options,
+.browse-window.top-collapsed .browse-toolbar {
+  display: none !important;
 }
 
 .browse-head {
@@ -1668,4 +1675,6 @@ body.font-kuaile :not(svg):not(path):not(code):not(pre):not(kbd) {
   border-radius: var(--radius-sm);
   color: var(--ink-faint);
   font-size: 12.5px;
+}
+
 }

@@ -1,3 +1,5 @@
+@layer base, enhance;
+@layer base {
 /* Hallmark · v2.0.0 · 主题: 纸与朱 (custom, 用户指定米白) · genre editorial · scope app */
 /* 评审: 米白纸面与朱红印章定调；结果区让位给缩略图；速度表盘是这一页的记忆点。 */
 :root {
@@ -2393,9 +2395,8 @@ input[type="range"] {
 /* 底部下载面板整体收起：进度/停止都在结果区顶部 */
 .dock { display: none !important; }
 
-/* 左栏固定：下滑结果时操作栏不跟着走，栏内自己滚。
-   不要加 overscroll-behavior: contain —— 滚轮在栏底会停住，不再带动页面，
-   左栏底部那一截（窗口边缘以下）就再也露不出来。1.1.0 没有这一条。 */
+/* 左栏固定：下滑结果时操作栏不跟着走。
+   不要加 overscroll-behavior: contain —— 滚轮在栏底会停住，不再带动页面。 */
 .rail {
   position: sticky;
   top: 16px;
@@ -2498,4 +2499,6 @@ input[type="range"] {
   flex-wrap: wrap;
   gap: 8px;
   margin: 8px 0 2px;
+}
+
 }

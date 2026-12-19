@@ -20,15 +20,21 @@ jobs:
       - name: Install dependencies
         run: python -m pip install -r requirements.txt
       - name: Python syntax
-        run: python -m py_compile server.py metadata_inspect.py token_login.py library_index.py library_layout.py
+        run: python -m py_compile server.py mcp_http.py mcp_bridge.py metadata_inspect.py token_login.py library_index.py library_layout.py
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
       - name: JS syntax
-        run: node --check web/app.js
+        run: node --check web/app.js && node --check web/enhance.js
 
   tests:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      PYTHONUTF8: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -36,6 +42,7 @@ jobs:
           python-version: "3.12"
       - name: Install dependencies
         run: python -m pip install -r requirements.txt
-      # 测试只用标准库 unittest，够用就不引额外依赖
+      - name: Install Pillow for image tests
+        run: python -m pip install Pillow
       - name: Unit tests
         run: python -m unittest discover -s tests -v

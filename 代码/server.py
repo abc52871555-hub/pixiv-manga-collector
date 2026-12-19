@@ -38,6 +38,9 @@ import sys
 import tempfile
 import threading
 import time
+import zlib
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import dlq
 import traceback
 import urllib.parse
 import uuid
@@ -50,6 +53,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import requests
 
 import library_index
+import mcp_http
 
 try:
     from metadata_inspect import inspect_image as _inspect_image
@@ -61,7 +65,7 @@ except Exception:  # noqa: BLE001 - 元数据模块缺失时仍可运行其他�
 # ---------------------------------------------------------------------------
 
 APP_NAME = "Pixiv 漫画采集器"
-APP_VERSION = "2.0"
+APP_VERSION = "3.0"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 WEB_DIR = os.path.join(BASE_DIR, "web")
@@ -943,6 +947,15 @@ class PixivClient:
             budget=budget,
         )
 
+    def user_follow_delete(self, user_id, budget=None):
+        return self.api_post("/v1/user/follow/delete", data={"user_id": int(user_id)}, budget=budget)
+
+    def user_detail(self, user_id, budget=None):
+        return self.api_get("/v1/user/detail", params={"user_id": int(user_id), "filter": "for_android"}, budget=budget)
+
+    def illust_bookmark_delete(self, illust_id, budget=None):
+        return self.api_post("/v1/illust/bookmark/delete", data={"illust_id": int(illust_id)}, budget=budget)
+
     def search_illust(self, word, sort="date_desc", budget=None, page_url=None):
         """搜索插画/漫画。page_url 用于翻页（直接 GET 返回的 next_url）。"""
         if page_url:
@@ -1222,6 +1235,18 @@ def api_save_settings(payload):
     apply_current_network()
     safe_print(f"[设置] 已保存：代理={settings['proxy_mode']}，下载超时={settings['download_timeout']}s，每批={settings['scan_batch_size']}")
     return {"ok": True, "settings": settings_snapshot()}
+
+
+def api_mcp_info(port=8765):
+    return mcp_http.info(sys.modules[__name__], port)
+
+
+def api_mcp_enabled(payload, port=8765):
+    return mcp_http.set_enabled(sys.modules[__name__], payload, port)
+
+
+def api_mcp_rotate(payload=None, port=8765):
+    return mcp_http.rotate_token(sys.modules[__name__], payload, port)
 
 
 # ---------------------------------------------------------------------------
@@ -1586,8 +1611,7 @@ HIGH_RISK_FIELD_KEYS = ("parameters", "prompt", "workflow", "sd-metadata", "comm
 def describe_exposure(fields, markers, file_count=1):
     """把命中字段归纳成人类可读的「暴露情况」。
 
-    AI 扫描结果和「查看数据残留」共用这一套判定，同一张图在两处不会给出
-    不同的等级或描述。
+    AI 扫描结果和「查看数据残留」共用这一套判定，避免两处给出不同等级。
     """
     categories = []
     seen_categories = set()
@@ -2383,8 +2407,46 @@ BROWSE_SCAN_LOCK = threading.RLock()
 _BROWSE_SCAN_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="browse-scan")
 
 
-def _scan_fetch_bytes(url, timeout=20):
-    """下载一页原图（用于扫描），有大小上限。"""
+def _png_text_only(data):
+    """从 PNG 开头取出文字块，拼成 1x1 小图交给检查器；还没读到像素数据就返回 None。
+
+    思路参考 deepestevan/pixiv-ai-metadata-scanner（只读文件头）。
+    """
+    signature = b"\x89PNG\r\n\x1a\n"
+    if not data.startswith(signature):
+        return None
+
+    def chunk(kind, body):
+        return len(body).to_bytes(4, "big") + kind + body + zlib.crc32(kind + body).to_bytes(4, "big")
+
+    offset, kept = 8, []
+    while offset + 12 <= len(data):
+        size = int.from_bytes(data[offset:offset + 4], "big")
+        kind = data[offset + 4:offset + 8]
+        if kind == b"IDAT":
+            if not kept:
+                return None
+            header = chunk(b"IHDR", (1).to_bytes(4, "big") * 2 + bytes((8, 2, 0, 0, 0)))
+            return (signature + header + b"".join(kept)
+                    + chunk(b"IDAT", zlib.compress(bytes(4))) + chunk(b"IEND", b""))
+        if kind in (b"tEXt", b"iTXt", b"zTXt", b"eXIf"):
+            kept.append(data[offset:offset + 12 + size])
+        offset += 12 + size
+    return None
+
+
+def _inspect_bytes(data, suffix):
+    fd, temp_path = tempfile.mkstemp(prefix="browse-scan-", suffix=suffix)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+        return dict(_inspect_image(temp_path) or {})
+    finally:
+        _silent_remove(temp_path)
+
+
+def _scan_fetch_bytes(url, timeout=20, early=None):
+    """下载一页原图（用于扫描），有大小上限。early 在读到开头后判断能否提前结束。"""
     session = build_http_session()
     try:
         response = session.get(url, headers=IMG_HEADERS, timeout=(8, timeout), stream=True)
@@ -2405,17 +2467,18 @@ def _scan_fetch_bytes(url, timeout=20):
             if total > MAX_LOCAL_UPLOAD:
                 raise PixivError("图片过大，已跳过", 413)
             chunks.append(chunk)
+            if early and total >= 256 * 1024:
+                head = b"".join(chunks)
+                if early(head):
+                    return head
+                early = None  # 只试一次，没命中就接着下完整张
         return b"".join(chunks)
     finally:
         response.close()
 
 
 def _residue_detail(result):
-    """把完整元数据收成一个可展开的对象，供页面「查看数据残留」用。
-
-    ``fields`` 里的每个 value 在 metadata_inspect 里已按 MAX_FIELD_CHARS 截断，
-    这里不再二次压缩，否则用户看不到长 workflow。
-    """
+    """把完整元数据收成一个可展开的对象，供页面「查看数据残留」用。"""
     fields = {}
     for name, value in (result.get("fields") or {}).items():
         fields[str(name)] = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
@@ -2432,19 +2495,38 @@ def _residue_detail(result):
     }
 
 
-def _scan_and_inspect(work_id, url):
-    """下载 + 解包元数据（含 LSB 深扫），返回精简结论 + 完整残留数据。"""
-    data = _scan_fetch_bytes(url)
+def _scan_and_inspect(work_id, url, quick=False):
+    """下载第一页并做文本/隐写深扫，返回精简结论和完整残留数据。
+
+    quick=True 时先读 256KB 的文件头；如果 PNG 文本块里已经明确命中 AI
+    标记，就返回一份 partial 结果，点击「查看完整数据」时再补齐 LSB /
+    Alpha 深扫。没有在头部命中的 PNG 仍会完整下载，避免漏掉隐写内容。
+    """
     suffix = os.path.splitext(urllib.parse.urlsplit(url).path)[1].lower() or ".png"
     if suffix not in ALLOWED_UPLOAD_EXT:
         suffix = ".png"
-    fd, temp_path = tempfile.mkstemp(prefix="browse-scan-", suffix=suffix)
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
-        result = dict(_inspect_image(temp_path) or {})
-    finally:
-        _silent_remove(temp_path)
+    found = {}
+    partial = False
+    if quick:
+        def early(head):
+            small = _png_text_only(head)
+            verdict = _inspect_bytes(small, ".png") if small else {}
+            if verdict.get("has_ai_markers"):
+                found.update(verdict)
+            return bool(found)
+
+        data = _scan_fetch_bytes(url, early=early)
+        if found:
+            result = dict(found)
+            partial = True
+        else:
+            result = _inspect_bytes(data, suffix)
+    else:
+        data = _scan_fetch_bytes(url)
+        result = _inspect_bytes(data, suffix)
+    family, model = detect_model_family(result.get("fields"))
+    if family != "unknown":
+        result["evidence"] = f"{ {'anima': 'Anima', 'sdxl': 'SDXL 系'}[family]} · {model}　{result.get('evidence') or ''}"
     return {
         "id": work_id,
         "ok": bool(result.get("ok")),
@@ -2455,6 +2537,7 @@ def _scan_and_inspect(work_id, url):
         "damaged": bool(result.get("damaged")),
         "bytes": len(data),
         "error": str(result.get("error") or ""),
+        "partial": partial,
         "detail": _residue_detail(result),
     }
 
@@ -2467,6 +2550,7 @@ def api_browse_scan(payload):
     if _inspect_image is None:
         raise PixivError("metadata_inspect.py 未加载，无法扫描", 500)
     ids = parse_ids(payload.get("ids"))[:BROWSE_SCAN_MAX]
+    quick = _bool(payload.get("quick"), False)
     if not ids:
         raise PixivError("请提供要扫描的作品 ID", 400)
     if not STATE.client.refresh_token and STATE.key_data.get("refresh_token"):
@@ -2478,7 +2562,7 @@ def api_browse_scan(payload):
     with BROWSE_SCAN_LOCK:
         for work_id in ids:
             cached = BROWSE_SCAN_CACHE.get(work_id)
-            if cached:
+            if cached and not (not quick and cached.get("partial")):
                 entry = dict(cached)
                 entry["cached"] = True
                 results[str(work_id)] = entry
@@ -2519,7 +2603,7 @@ def api_browse_scan(payload):
     # 第二段：并行下载 + 检查
     if urls:
         futures = {
-            _BROWSE_SCAN_POOL.submit(_scan_and_inspect, work_id, url): work_id
+            _BROWSE_SCAN_POOL.submit(_scan_and_inspect, work_id, url, quick): work_id
             for work_id, url in urls.items()
         }
         for future in as_completed(futures):
@@ -2534,7 +2618,12 @@ def api_browse_scan(payload):
     with BROWSE_SCAN_LOCK:
         for key, value in results.items():
             if value.get("ok"):
+                old = BROWSE_SCAN_CACHE.get(int(key))
+                # 快速头部结果不能覆盖已经拿到的完整深扫结果。
+                if value.get("partial") and old and not old.get("partial"):
+                    continue
                 BROWSE_SCAN_CACHE[int(key)] = {k: v for k, v in value.items() if k != "cached"}
+        dlq.remember(sys.modules[__name__], {k: v.get("ai") for k, v in results.items() if v.get("ok")})
         if len(BROWSE_SCAN_CACHE) > 2000:
             BROWSE_SCAN_CACHE.clear()
 
@@ -2575,6 +2664,49 @@ def api_bookmark(payload):
     return {"ok": True, "id": work_id, "restrict": restrict}
 
 
+def api_pbm(payload):
+    """P 站收藏：取消收藏，或分页读取自己的公开 / 私密收藏。"""
+    _ensure_client_token()
+    if payload.get("action") == "remove":
+        work_id = _int(payload.get("id"), 0)
+        if work_id <= 0:
+            raise PixivError("作品 ID 无效", 400)
+        STATE.client.illust_bookmark_delete(work_id, budget=ApiBudget(2))
+        return {"ok": True}
+    restrict = "private" if str(payload.get("restrict") or "").lower() == "private" else "public"
+    params = {"user_id": int((STATE.client.user or {}).get("id") or 0), "restrict": restrict}
+    if not params["user_id"]:
+        raise PixivError("还没有读到账号信息，请重新连接账号", 401)
+    if payload.get("next"):
+        params["max_bookmark_id"] = str(payload["next"])
+    data = STATE.client.api_get("/v1/user/bookmarks/illust", params=params, budget=ApiBudget(2))
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(data.get("next_url") or "").query)
+    return {"ok": True, "restrict": restrict,
+            "items": [build_item(i, [], 1.0, set()) for i in data.get("illusts") or []],
+            "next": (query.get("max_bookmark_id") or [""])[0]}
+
+
+def api_user_profile(payload):
+    """作者头像和关注状态；只给了作品 ID 时先查出作者。"""
+    user_id = _int(payload.get("user_id"), 0)
+    work_id = _int(payload.get("work_id"), 0)
+    _ensure_client_token()
+    if user_id <= 0 and work_id > 0:
+        user_id = illust_author(STATE.client.illust_detail(work_id, budget=ApiBudget(2)))["id"]
+    if user_id <= 0:
+        raise PixivError("画师 ID 无效", 400)
+    data = STATE.client.user_detail(user_id, budget=ApiBudget(2))
+    user = data.get("user") or {}
+    profile = data.get("profile") or {}
+    avatar = (user.get("profile_image_urls") or {}).get("medium") or ""
+    return {
+        "ok": True, "id": user_id, "name": str(user.get("name") or ""),
+        "followed": bool(user.get("is_followed")),
+        "avatar": "/api/thumb?u=" + urllib.parse.quote(avatar, safe="") if avatar else "",
+        "total": _int(profile.get("total_illusts"), 0) + _int(profile.get("total_manga"), 0),
+    }
+
+
 def api_user_follow(payload):
     """关注画师（公开 / 私密），关注后能在 P 站的关注列表里看到。"""
     user_id = _int(payload.get("user_id") or payload.get("id"), 0)
@@ -2582,6 +2714,9 @@ def api_user_follow(payload):
         raise PixivError("画师 ID 无效", 400)
     restrict = "private" if str(payload.get("restrict") or "").lower() == "private" else "public"
     _ensure_client_token()
+    if payload.get("remove"):
+        STATE.client.user_follow_delete(user_id, budget=ApiBudget(2))
+        return {"ok": True, "user_id": user_id, "followed": False}
     STATE.client.user_follow_add(user_id, restrict=restrict, budget=ApiBudget(2))
     safe_print(f"[关注] 画师 {user_id} → {restrict}", flush=True)
     return {"ok": True, "user_id": user_id, "restrict": restrict}
@@ -2667,6 +2802,13 @@ def api_ui_background_clear():
 
 UI_PRESET_LIMIT = 3
 UI_PRESET_SETTING_KEYS = ("blur", "glassBlur", "maskBlur", "cardAlpha", "btnAlpha", "font")
+BUILTIN_UI_PRESET_ID = "38a16019"
+UI_PRESET_RETIRED_IDS = {"5fe3a741"}  # 2.0 安装包自带的旧版「雾」，3.0 由内置预设接管
+BUILTIN_UI_PRESET_BG = os.path.join(WEB_DIR, "backgrounds", "mist.jpg")
+BUILTIN_UI_PRESET_SETTINGS = {
+    "blur": 4, "glassBlur": 4, "maskBlur": 2,
+    "cardAlpha": 0.59, "btnAlpha": 0.59, "font": "default",
+}
 
 
 def _preset_root():
@@ -2703,6 +2845,8 @@ def _list_presets():
         meta = _read_preset_meta(folder)
         if not meta:
             continue
+        if str(meta.get("id") or name) in {BUILTIN_UI_PRESET_ID, *UI_PRESET_RETIRED_IDS}:
+            continue  # 同 id 的本机预设已被内置版本接管
         presets.append({
             "id": str(meta.get("id") or name),
             "name": str(meta.get("name") or "未命名"),
@@ -2711,7 +2855,7 @@ def _list_presets():
             "settings": meta.get("settings") if isinstance(meta.get("settings"), dict) else {},
         })
     presets.sort(key=lambda item: item.get("created") or 0)
-    return presets
+    return _builtin_ui_presets() + presets
 
 
 def _clean_preset_settings(settings):
@@ -2731,14 +2875,25 @@ def _clean_preset_settings(settings):
     return result
 
 
+def _builtin_ui_presets():
+    return [{
+        "id": BUILTIN_UI_PRESET_ID,
+        "name": "雾",
+        "created": 0,
+        "hasBg": os.path.isfile(BUILTIN_UI_PRESET_BG),
+        "settings": dict(BUILTIN_UI_PRESET_SETTINGS),
+        "builtin": True,
+    }]
+
+
 def api_ui_presets_list():
-    return {"ok": True, "limit": UI_PRESET_LIMIT, "presets": _list_presets()}
+    return {"ok": True, "limit": UI_PRESET_LIMIT, "defaultId": BUILTIN_UI_PRESET_ID, "presets": _list_presets()}
 
 
 def api_ui_presets_save(payload):
     name = str(payload.get("name") or "").strip()[:24] or "未命名"
     settings = _clean_preset_settings(payload.get("settings"))
-    if len(_list_presets()) >= UI_PRESET_LIMIT:
+    if sum(1 for preset in _list_presets() if not preset.get("builtin")) >= UI_PRESET_LIMIT:
         raise PixivError(f"最多保存 {UI_PRESET_LIMIT} 个预设，先删一个再存", 400)
     preset_id = uuid.uuid4().hex[:8]
     folder = os.path.join(_preset_root(), preset_id)
@@ -2763,11 +2918,16 @@ def api_ui_presets_apply(payload):
     preset_id = re.sub(r"[^0-9a-fA-F]", "", str(payload.get("id") or ""))
     if not preset_id:
         raise PixivError("预设 ID 无效", 400)
-    folder = os.path.join(_preset_root(), preset_id)
-    meta = _read_preset_meta(folder)
-    if not meta:
-        raise PixivError("预设不存在", 404)
-    preset_bg = _preset_bg_path(folder)
+    builtin = next((p for p in _builtin_ui_presets() if p["id"] == preset_id), None)
+    if builtin:
+        meta = {"name": builtin["name"], "settings": builtin["settings"]}
+        preset_bg = BUILTIN_UI_PRESET_BG if builtin.get("hasBg") else ""
+    else:
+        folder = os.path.join(_preset_root(), preset_id)
+        meta = _read_preset_meta(folder)
+        if not meta:
+            raise PixivError("预设不存在", 404)
+        preset_bg = _preset_bg_path(folder)
     if preset_bg:
         for name in os.listdir(_ui_dir()):
             if name.startswith("background."):
@@ -2789,6 +2949,8 @@ def api_ui_presets_delete(payload):
     preset_id = re.sub(r"[^0-9a-fA-F]", "", str(payload.get("id") or ""))
     if not preset_id:
         raise PixivError("预设 ID 无效", 400)
+    if preset_id == BUILTIN_UI_PRESET_ID:
+        raise PixivError("内置预设不能删除", 400)
     folder = os.path.join(_preset_root(), preset_id)
     if os.path.isdir(folder):
         shutil.rmtree(folder, ignore_errors=True)
@@ -3975,6 +4137,7 @@ class DownloadJob:
                     break
             _forget_work_dir(work_id)
             _register_work_dir(target)
+            dlq.remember(sys.modules[__name__], {work_id: bool(result.get("markers"))}, 1)
             _library_cache["at"] = 0.0
             moved += 1
             self._log("warn", f"{work_id}《{os.path.basename(target).split('_', 1)[-1]}》有数据残留，已移动到 有数据/")
@@ -4024,7 +4187,7 @@ class DownloadJob:
             self._prepare()
             if not self.cancel_event.is_set():
                 self._download_all()
-                if not self.cancel_event.is_set():
+                if not self.cancel_event.is_set() and getattr(self, "classify", True):
                     self._classify_works()
         except PixivError as exc:
             with self.lock:
@@ -4123,6 +4286,26 @@ IMAGE_FILE_RE = re.compile(
 INCOMPLETE_MARKER = ".incomplete.json"
 # 动图转 gif 时的帧数上限（Pillow 要把所有帧读进内存）
 MAX_UGOIRA_FRAMES = 600
+
+
+_MODEL_NAME_RE = re.compile(r'(?:\bModel|"ckpt_name"|"unet_name"|"clip_name")\\?"?\s*:\s*\\?"?([^",\n\\]+)')
+_FAMILY_RULES = (
+    ("anima", re.compile(r"anima(?!gine|l|te|ti)|qwen_3_06b", re.I)),
+    ("sdxl", re.compile(r"sd_?xl|illustrious|ilxl|noob|pony|animagine", re.I)),
+)
+
+
+def detect_model_family(fields):
+    """只看模型名字段，不看提示词（提示词里的 ponytail 之类会误判）。"""
+    text = "\n".join(str(value) for value in (fields or {}).values())
+    names = [name.strip() for name in _MODEL_NAME_RE.findall(text) if name.strip()]
+    for family, rule in _FAMILY_RULES:
+        for name in names:
+            if rule.search(name):
+                return family, name[:80]
+    if "CLIPTextEncodeSDXL" in text:
+        return "sdxl", (names[0][:80] if names else "")
+    return "unknown", (names[0][:80] if names else "")
 
 
 class ScanJob:
@@ -4623,10 +4806,11 @@ class ScanJob:
             f"scan-{self.id}-{index}",
             works,
             concurrency=int(self.config.get("concurrency") or 4),
-            pages_limit=int(self.config.get("pages_limit") or 0),
+            pages_limit=1,  # 检查只看第一页，不必先下整本
             skip_existing=False,
         )
         job.output_dir = batch_dir
+        job.classify = False  # 分类和搬移由扫描任务自己做
         job._log = lambda level, text: self._log(level, f"[批次{index}] {text}")  # noqa: E731
         if self.cancel_event.is_set():
             # 停止请求可能正好落在"发现完成 → downloader 赋值"之间，
@@ -4669,8 +4853,12 @@ class ScanJob:
             elif item.get("state") == "failed":
                 self._log("warn", f"作品 {item['id']} 下载失败：{item.get('error') or '未知错误'}")
 
+        if pending_relocate and self.config.get("full_hits", True) and not self.cancel_event.is_set():
+            self._download_full_hits(works, pending_relocate, batch_dir, index)
         for record in pending_relocate:
             self._relocate_hit(record)
+        if not self.config.get("keep_misses", True):
+            self._drop_misses(records, batch_dir)
 
         self._requeue_failed(job._items)
 
@@ -4694,6 +4882,53 @@ class ScanJob:
                     entry["state"] = "hit"
         self._write_report()
         self._log("info", f"第 {index} 批完成：下载 {job.done_works}，命中 {batch_hits}")
+
+    def _download_full_hits(self, works, hits, batch_dir, index):
+        """只给命中的作品补下整本。"""
+        wanted = {record["id"] for record in hits}
+        job = DownloadJob(
+            f"scan-{self.id}-{index}-full",
+            [work for work in works if work["id"] in wanted],
+            concurrency=int(self.config.get("concurrency") or 4),
+            pages_limit=int(self.config.get("pages_limit") or 0),
+            skip_existing=False,
+        )
+        job.output_dir = batch_dir
+        job.classify = False  # 分类和搬移由扫描任务自己做
+        job._log = lambda level, text: self._log(level, f"[批次{index} 整本] {text}")  # noqa: E731
+        if self.cancel_event.is_set():
+            job.cancel_event.set()
+        self.downloader = job
+        try:
+            job.run()
+        finally:
+            self.downloader = None
+        if job.failed_works:
+            self._log("warn", f"{job.failed_works} 个命中作品整本下载失败，已保留第一页")
+
+    def _drop_misses(self, records, batch_dir):
+        """删掉未命中作品的检查用图片；只删本批目录里面的子目录。"""
+        root = os.path.abspath(batch_dir)
+        for record in records:
+            if record.get("has_metadata") or record.get("damaged_files") or not record.get("dir"):
+                continue
+            path = os.path.abspath(os.path.join(STATE.output_dir, record["dir"]))
+            if not path.startswith(root + os.sep):
+                continue
+            shutil.rmtree(path, ignore_errors=True)
+            _forget_work_dir(record["id"])
+            record["dir"] = ""
+
+    def _goal_reached(self):
+        goal = int(self.config.get("hits_goal") or 0)
+        limit = int(self.config.get("max_inspect") or 0)
+        if goal and self.hits_total >= goal:
+            self._log("info", f"已找到 {self.hits_total} 个命中，达到目标，自动结束")
+            return True
+        if limit and self.inspected_total >= limit:
+            self._log("info", f"已检查 {self.inspected_total} 个，达到上限，自动结束")
+            return True
+        return False
 
     def _requeue_failed(self, items):
         """本批下载失败的作品放回池子，整个会话里再试一次。
@@ -4731,6 +4966,7 @@ class ScanJob:
             return None
 
         file_results = []
+        family, model_name = "unknown", ""
         markers = set()
         fields = {}
         evidence = ""
@@ -4752,6 +4988,11 @@ class ScanJob:
             # 只有 EXIF Artist 的普通图不该算命中，装了 Lightroom 的照片也不该算
             has = bool(result.get("has_ai_markers", result.get("has_metadata")))
             has_any = bool(result.get("has_metadata"))
+            family, model_name = detect_model_family(result.get("fields"))
+            wanted = self.config.get("families") or []
+            if has and wanted and family not in wanted:
+                self._log("info", f"{work_id} 有生成参数，但模型是 {model_name or '未知'}，不在所选系列")
+                has = False
             file_markers = [str(marker) for marker in (result.get("generation_markers") or [])]
             markers.update(file_markers)
             result_fields = result.get("fields") or {}
@@ -4793,6 +5034,8 @@ class ScanJob:
             "batch": batch_index,
             "dir": os.path.relpath(work_dir, STATE.output_dir).replace("\\", "/"),
             "thumb_url": illust_thumb_url(detail),
+            "family": family,
+            "model": model_name,
             "has_metadata": has_metadata,
             # 有元数据的作品（可能只是 Artist）单独记一份，和"命中 AI 痕迹"区分开
             "has_any_metadata": has_any_metadata,
@@ -4811,6 +5054,8 @@ class ScanJob:
         return {
             "id": record["id"],
             "title": record["title"],
+            "family": record.get("family"),
+            "model": record.get("model"),
             "author": record.get("author") or {},
             "ai_type": record.get("ai_type"),
             "x_restrict": record.get("x_restrict"),
@@ -4962,7 +5207,7 @@ class ScanJob:
     def run(self):
         try:
             self._prepare()
-            while not self.cancel_event.is_set():
+            while not self.cancel_event.is_set() and not self._goal_reached():
                 max_batches = int(self.config.get("max_batches") or 0)
                 if max_batches and self.batch_index >= max_batches:
                     self._log("info", f"已达到设置的最大批次 {max_batches}，停止扫描")
@@ -5060,6 +5305,12 @@ def normalize_scan_config(payload):
         "include_related": _bool(payload.get("include_related"), True),
         "pages_limit": max(0, _int(payload.get("pages_limit"), 0)),
         "concurrency": _clamp_int(payload.get("concurrency"), 1, 8, 4),
+        "hits_goal": max(0, _int(payload.get("hits_goal"), 0)),
+        "max_inspect": max(0, _int(payload.get("max_inspect"), 0)),
+        "keep_misses": _bool(payload.get("keep_misses"), True),
+        "full_hits": _bool(payload.get("full_hits"), True),
+        "skip_scanned": _bool(payload.get("skip_scanned"), True),
+        "families": [f for f in (payload.get("families") or []) if f in ("anima", "sdxl", "unknown")],
         "batch_size": _clamp_int(payload.get("batch_size"), 1, 50, default_batch),
         "max_batches": max_batches,
         "max_disk_gb": max_disk_gb,
@@ -5838,23 +6089,22 @@ def api_download(payload):
         if active_scan is not None and active_scan.is_running():
             raise PixivError("AI 元数据扫描进行中，请先停止扫描", 409)
 
-    with STATE.jobs_lock:
-        active = STATE.active_job
-        if active is not None and active.is_running():
-            raise PixivError("已有任务在运行", 409)
-        job_id = uuid.uuid4().hex[:12]
-        job = DownloadJob(
-            job_id, works,
-            concurrency=concurrency,
-            pages_limit=pages_limit,
-            skip_existing=skip_existing,
-        )
-        STATE.jobs[job_id] = job
-        STATE.active_job = job
-    threading.Thread(target=job.run, name=f"job-{job_id}", daemon=True).start()
+    job_id = uuid.uuid4().hex[:12]
+    dlq.load(sys.modules[__name__])
+    # 唯一闸门：已在库的、正在别的任务里的，都不再重复下载
+    live = dlq.live_ids(sys.modules[__name__])
+    have = scan_downloaded_ids() if skip_existing else set()
+    queued = sum(1 for w in works if int(w["id"]) in live)
+    already = sum(1 for w in works if int(w["id"]) in have and int(w["id"]) not in live)
+    works = [w for w in works if int(w["id"]) not in live and int(w["id"]) not in have]
+    if not works:
+        return {"ok": True, "job_id": None, "new": 0, "already": already, "queued": queued}
+    dlq.make(sys.modules[__name__], job_id, works,
+             {"concurrency": concurrency, "pages_limit": pages_limit, "skip_existing": skip_existing})
+    dlq.pump(sys.modules[__name__])
     prune_jobs()
     safe_print(f"[任务] 创建下载任务 {job_id}，作品 {len(works)} 个，并发 {concurrency}", flush=True)
-    return {"ok": True, "job_id": job_id}
+    return {"ok": True, "job_id": job_id, "new": len(works), "already": already, "queued": queued}
 
 
 def api_job_active():
@@ -5871,6 +6121,7 @@ def api_stop_all():
     这是给"界面卡住、看不到任务也停不掉"准备的兜底：
     不看前端状态，直接把服务端还活着的任务全部取消。
     """
+    dlq.stop_all(sys.modules[__name__])
     stopped = []
     with STATE.scans_lock:
         scan = STATE.active_scan
@@ -6637,6 +6888,13 @@ class Handler(BaseHTTPRequestHandler):
             parsed = urllib.parse.urlsplit(self.path)
             path = urllib.parse.unquote(parsed.path)
             query = urllib.parse.parse_qs(parsed.query)
+            if path == "/mcp":
+                self.send_response(405)
+                self._common_headers()
+                self.send_header("Allow", "POST, DELETE")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             if path.startswith("/api/"):
                 self._guard_api(path)
                 self._handle_api_get(path, query)
@@ -6656,6 +6914,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             parsed = urllib.parse.urlsplit(self.path)
             path = urllib.parse.unquote(parsed.path)
+            query = urllib.parse.parse_qs(parsed.query)
+            if path == "/mcp":
+                self._handle_mcp_post(query)
+                return
             if not path.startswith("/api/"):
                 raise ApiError(404, "接口不存在")
             self._guard_api(path)
@@ -6670,11 +6932,47 @@ class Handler(BaseHTTPRequestHandler):
             traceback.print_exc()
             self._send_json({"ok": False, "error": f"服务器内部错误：{exc}"}, 500)
 
+    def do_DELETE(self):  # noqa: N802
+        try:
+            path = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path)
+            if path == "/mcp":
+                self.send_response(204)
+                self._common_headers()
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            self._send_json({"ok": False, "error": "接口不存在"}, 404)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
+
+    def _handle_mcp_post(self, query):
+        """MCP Streamable HTTP 入口：自己校验 MCP Token，不复用网页 api_token。"""
+        try:
+            message = self._read_json()
+        except ApiError as exc:
+            self._send_json({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": exc.message}}, 400)
+            return
+        try:
+            status, payload = mcp_http.handle_message(
+                sys.modules[__name__], message, self.headers, query, self.server.server_port
+            )
+        except Exception as exc:  # noqa: BLE001
+            traceback.print_exc()
+            status, payload = 500, {"jsonrpc": "2.0", "id": message.get("id") if isinstance(message, dict) else None,
+                                    "error": {"code": -32603, "message": f"服务器内部错误：{exc}"}}
+        if payload is None:
+            self._send_bytes(b"", "application/json; charset=utf-8", status)
+        else:
+            self._send_json(payload, status)
+
     # -- API ---------------------------------------------------------------
 
     def _handle_api_get(self, path, query):
         if path == "/api/config":
             self._send_json(api_config())
+            return
+        if path == "/api/mcp/info":
+            self._send_json(api_mcp_info(self.server.server_port))
             return
         if path == "/api/thumb":
             url = (query.get("u") or [""])[0].strip()
@@ -6731,9 +7029,9 @@ class Handler(BaseHTTPRequestHandler):
         if match_deps:
             self._send_json(api_deps_status(match_deps.group(1)))
             return
-        match_illust_raw = re.fullmatch(r"/api/illust/(\d+)/raw", path)
-        if match_illust_raw:
-            self._send_json(api_illust_raw(match_illust_raw.group(1)))
+        match_raw = re.fullmatch(r"/api/illust/(\d+)/raw", path)
+        if match_raw:
+            self._send_json(api_illust_raw(match_raw.group(1)))
             return
         match_illust = re.fullmatch(r"/api/illust/(\d+)", path)
         if match_illust:
@@ -6830,6 +7128,27 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/bookmark":
             self._send_json(api_bookmark(self._read_json()))
             return
+        if path == "/api/memo":
+            self._send_json({"ok": True, "memo": dlq.recall(sys.modules[__name__], self._read_json().get("ids") or [])})
+            return
+        if path == "/api/export":
+            self._send_json(dlq.export(sys.modules[__name__], self._read_json().get("ids") or []))
+            return
+        if path == "/api/memo/local":
+            self._send_json(dlq.local_scan(sys.modules[__name__], self._read_json().get("action")))
+            return
+        if path == "/api/pbm":
+            self._send_json(api_pbm(self._read_json()))
+            return
+        if path == "/api/dl":
+            self._send_json(dlq.api(sys.modules[__name__], self._read_json()))
+            return
+        if path == "/api/store":
+            self._send_json(dlq.store(sys.modules[__name__], self._read_json()))
+            return
+        if path == "/api/user/profile":
+            self._send_json(api_user_profile(self._read_json()))
+            return
         if path == "/api/user/follow":
             self._send_json(api_user_follow(self._read_json()))
             return
@@ -6881,6 +7200,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/library/delete":
             self._send_json(api_library_delete(self._read_json()))
+            return
+        if path == "/api/mcp/enabled":
+            self._send_json(api_mcp_enabled(self._read_json(), self.server.server_port))
+            return
+        if path == "/api/mcp/rotate":
+            self._send_json(api_mcp_rotate(self._read_json(), self.server.server_port))
             return
         if path == "/api/settings":
             self._send_json(api_save_settings(self._read_json()))

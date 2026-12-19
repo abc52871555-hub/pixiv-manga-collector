@@ -422,7 +422,7 @@
     blockedAuthorNames: new Map(),
     mainVerdicts: new Map(),
     mainScanning: false,
-    mainScanAuto: false,
+    mainScanAuto: true,
     mainScanFailed: new Set(),
     mainScanTimer: null,
     appearancePresets: [],
@@ -432,7 +432,7 @@
     pageMode: 'scroll',
     pageSize: 20,
     gridPage: 1,
-    ui: { blur: 0, glassBlur: 0, maskBlur: 0, cardAlpha: 1, btnAlpha: 1, font: 'default', hasBg: false, bgUrl: '' },
+    ui: { blur: 4, glassBlur: 4, maskBlur: 2, cardAlpha: 0.59, btnAlpha: 0.59, font: 'default', hasBg: false, bgUrl: '', defaultPresetPending: false },
     resultSummaryText: '还没有结果',
     extractSession: null,
     extractUrl: '',
@@ -519,12 +519,12 @@
     try {
       saved = JSON.parse(localStorage.getItem('pixiv-collector-settings') || '{}') || {};
     } catch { saved = {}; }
-    // 兼容老版本：以前只存了布尔 r18
-    setR18Mode(saved.r18Mode || (saved.r18 === true ? 'yes' : 'no'));
+    // 兼容老版本：以前只存了布尔 r18；全新设置默认包含 R-18
+    setR18Mode(saved.r18Mode || (saved.r18 === true ? 'yes' : (saved.r18 === false ? 'no' : 'yes')));
     if (els.excludeR18G) els.excludeR18G.checked = saved.excludeR18G !== false;
     state.onlyAi = saved.onlyAi === true;
     if (els.onlyAiToggle) els.onlyAiToggle.checked = state.onlyAi;
-    state.mainScanAuto = saved.mainScanAuto === true;
+    state.mainScanAuto = saved.mainScanAuto !== false;
     updateMainScanLabel();
     state.pageMode = saved.pageMode === 'page' ? 'page' : 'scroll';
     const sizes = [10, 20, 30, 50];
@@ -571,7 +571,7 @@
         r18Mode: r18Mode(),
         r18: r18Mode() !== 'no',
         excludeR18G: excludeR18GEnabled(),
-        workType: document.querySelector('input[name="workType"]:checked')?.value || 'manga',
+        workType: document.querySelector('input[name="workType"]:checked')?.value || 'all',
         sort: els.sortSelect.value,
         limit: els.limitSelect.value,
         pages: els.pagesSelect.value,
@@ -746,7 +746,7 @@
   }
 
   function getWorkType() {
-    return document.querySelector('input[name="workType"]:checked')?.value || 'manga';
+    return document.querySelector('input[name="workType"]:checked')?.value || 'all';
   }
 
   function showToast(text, tone = 'info') {
@@ -754,7 +754,32 @@
     els.toast.dataset.tone = tone;
     els.toast.hidden = false;
     clearTimeout(state.toastTimer);
-    state.toastTimer = setTimeout(() => { els.toast.hidden = true; }, 3200);
+    // 长消息和错误停留更久，点一下可提前关掉；重置动画让连续提示看得出是新的一条
+    const hold = Math.min(9000, (tone === 'error' ? 4500 : 2600) + String(text).length * 60);
+    els.toast.onclick = () => { els.toast.hidden = true; };
+    els.toast.getAnimations?.().forEach((a) => { a.cancel(); a.play(); });
+    state.toastTimer = setTimeout(() => { els.toast.hidden = true; }, hold);
+  }
+
+  // 页面内确认框：默认焦点在“取消”，危险操作写明动词
+  function askConfirm(message, okLabel) {
+    return new Promise((resolve) => {
+      const box = document.createElement('dialog');
+      box.className = 'confirm';
+      box.innerHTML = '<p></p><div><button type="button" class="btn btn-outline" value="">取消</button><button type="button" class="btn btn-primary" value="ok"></button></div>';
+      box.querySelector('p').textContent = message;
+      box.querySelector('[value="ok"]').textContent = okLabel;
+      box.addEventListener('click', (e) => {
+        const b = e.target.closest('button');
+        if (b) box.close(b.value);
+      });
+      // Esc 只关确认框，不要连带关掉背后的窗口
+      box.addEventListener('keydown', (e) => { if (e.key === 'Escape') e.stopPropagation(); });
+      box.addEventListener('close', () => { box.remove(); resolve(box.returnValue === 'ok'); });
+      document.body.append(box);
+      box.showModal();
+      box.querySelector('button').focus();
+    });
   }
 
   function setScanState(text, tone = '') {
@@ -867,7 +892,7 @@
     const tabs = document.querySelectorAll('#appSettings [data-settings-tab]');
     const panels = document.querySelectorAll('#appSettings [data-settings-panel]');
     if (!tabs.length) return;
-    const safe = ['account', 'menus'].includes(name) ? name : 'account';
+    const safe = ['account', 'menus', 'interaction', 'mcp'].includes(name) ? name : 'account';
     tabs.forEach((tab) => {
       const on = tab.dataset.settingsTab === safe;
       tab.classList.toggle('is-active', on);
@@ -893,15 +918,15 @@
   }
 
   function resetAppearanceDefaults() {
-    state.ui.blur = 0;
-    state.ui.glassBlur = 0;
-    state.ui.maskBlur = 0;
-    state.ui.cardAlpha = 1;
-    state.ui.btnAlpha = 1;
-    state.ui.font = 'default';
+    state.ui.blur = DEFAULT_UI_STYLE.blur;
+    state.ui.glassBlur = DEFAULT_UI_STYLE.glassBlur;
+    state.ui.maskBlur = DEFAULT_UI_STYLE.maskBlur;
+    state.ui.cardAlpha = DEFAULT_UI_STYLE.cardAlpha;
+    state.ui.btnAlpha = DEFAULT_UI_STYLE.btnAlpha;
+    state.ui.font = DEFAULT_UI_STYLE.font;
     applyUiAppearance();
     saveUiAppearance();
-    showToast('外观参数已恢复默认（背景图保留）');
+    showToast('外观参数已恢复默认（雾的设置；背景图保留）');
   }
 
   function appearanceSettingsSnapshot() {
@@ -932,6 +957,12 @@
       name.className = 'preset-name';
       name.textContent = preset.name || '未命名';
       name.title = preset.hasBg ? '包含背景图' : '只有参数，不含背景图';
+      if (preset.builtin) {
+        const badge = document.createElement('em');
+        badge.className = 'preset-badge';
+        badge.textContent = '内置';
+        name.append(' ', badge);
+      }
       const applyBtn = document.createElement('button');
       applyBtn.type = 'button';
       applyBtn.className = 'btn btn-outline btn-sm';
@@ -942,14 +973,15 @@
       delBtn.className = 'btn btn-quiet btn-sm';
       delBtn.textContent = '删除';
       delBtn.addEventListener('click', () => deleteAppearancePreset(preset.id));
-      row.append(name, applyBtn, delBtn);
+      row.append(name, applyBtn);
+      if (!preset.builtin) row.append(delBtn);
       els.presetList.appendChild(row);
     });
     if (els.presetSaveBtn) {
-      els.presetSaveBtn.disabled = presets.length >= (state.presetLimit || 3);
+      els.presetSaveBtn.disabled = presets.filter((p) => !p.builtin).length >= (state.presetLimit || 3);
     }
     if (els.presetHint) {
-      els.presetHint.textContent = `背景 + 参数，最多 ${state.presetLimit || 3} 个`;
+      els.presetHint.textContent = `内置 ${presets.filter((p) => p.builtin).length} 个 + 自存最多 ${state.presetLimit || 3} 个`;
     }
   }
 
@@ -986,13 +1018,7 @@
         method: 'POST',
         body: { id: presetId },
       });
-      const settings = data.settings || {};
-      if (Number.isFinite(settings.blur)) state.ui.blur = clampNumber(settings.blur, 0, 24);
-      if (Number.isFinite(settings.glassBlur)) state.ui.glassBlur = clampNumber(settings.glassBlur, 0, 24);
-      if (Number.isFinite(settings.maskBlur)) state.ui.maskBlur = clampNumber(settings.maskBlur, 0, 24);
-      if (Number.isFinite(settings.cardAlpha)) state.ui.cardAlpha = clampNumber(settings.cardAlpha, 0, 1);
-      if (Number.isFinite(settings.btnAlpha)) state.ui.btnAlpha = clampNumber(settings.btnAlpha, 0, 1);
-      if (settings.font === 'kuaile' || settings.font === 'default') state.ui.font = settings.font;
+      applyAppearanceSettings(data.settings || {});
       applyUiAppearance();
       saveUiAppearance();
       await probeBackground();
@@ -1002,8 +1028,45 @@
     }
   }
 
+  function applyAppearanceSettings(settings) {
+    if (Number.isFinite(settings.blur)) state.ui.blur = clampNumber(settings.blur, 0, 24);
+    if (Number.isFinite(settings.glassBlur)) state.ui.glassBlur = clampNumber(settings.glassBlur, 0, 24);
+    if (Number.isFinite(settings.maskBlur)) state.ui.maskBlur = clampNumber(settings.maskBlur, 0, 24);
+    if (Number.isFinite(settings.cardAlpha)) state.ui.cardAlpha = clampNumber(settings.cardAlpha, 0, 1);
+    if (Number.isFinite(settings.btnAlpha)) state.ui.btnAlpha = clampNumber(settings.btnAlpha, 0, 1);
+    if (settings.font === 'kuaile' || settings.font === 'default') state.ui.font = settings.font;
+  }
+
+  async function useDefaultUiPresetIfPending() {
+    if (!state.ui.defaultPresetPending) return;
+    state.ui.defaultPresetPending = false;
+    try {
+      const data = await api('/api/ui/presets');
+      const presets = Array.isArray(data.presets) ? data.presets : [];
+      const preset = presets.find((p) => p.builtin && p.id === data.defaultId) || presets.find((p) => p.builtin);
+      if (!preset) return;
+      applyAppearanceSettings(preset.settings || {});
+      applyUiAppearance();
+      // 本机还没有背景图时，把内置预设的背景一起装上；已有背景则保留原背景，只套用参数。
+      let hasBg = false;
+      try {
+        const resp = await fetch('/api/ui/background', {
+          cache: 'no-store',
+          headers: { 'X-API-Token': state.apiToken || '' },
+        });
+        hasBg = resp.ok;
+      } catch { /* 按没有背景处理 */ }
+      if (!hasBg && preset.hasBg) {
+        const applied = await api('/api/ui/presets/apply', { method: 'POST', body: { id: preset.id } });
+        applyAppearanceSettings(applied.settings || preset.settings || {});
+        applyUiAppearance();
+      }
+      saveUiAppearance();
+    } catch { /* 默认预设失败不影响启动 */ }
+  }
+
   async function deleteAppearancePreset(presetId) {
-    if (!window.confirm('删除这个外观预设？')) return;
+    if (!(await askConfirm('删除这个外观预设？', '删除'))) return;
     try {
       const data = await api('/api/ui/presets/delete', {
         method: 'POST',
@@ -1092,6 +1155,72 @@
     }
   }
 
+  function bindMcpSettings() {
+    const box = document.getElementById('settingsMcp');
+    if (!box) return;
+    const enabled = document.getElementById('mcpEnabled');
+    const status = document.getElementById('mcpState');
+    const urlInput = document.getElementById('mcpUrl');
+    const tokenInput = document.getElementById('mcpToken');
+    const preview = document.getElementById('mcpPreview');
+    const rotate = document.getElementById('mcpRotate');
+    const httpConfig = () => JSON.stringify({
+      mcpServers: { 'pixiv-local': { type: 'http', url: info.url, headers: { Authorization: `Bearer ${info.token}` } } },
+    }, null, 2);
+    const stdioConfig = () => JSON.stringify({
+      mcpServers: { 'pixiv-local': { command: 'python', args: [info.bridge, '--url', info.url, '--token', info.token] } },
+    }, null, 2);
+    let info = null;
+    const render = (data) => {
+      info = data;
+      enabled.checked = Boolean(data.enabled);
+      status.textContent = data.enabled ? '已开启 · 等待 AI 连接' : '已关闭';
+      urlInput.value = data.url || '';
+      tokenInput.value = data.token || '';
+      preview.textContent = httpConfig();
+    };
+    const load = async () => {
+      try { render(await api('/api/mcp/info')); }
+      catch (err) { status.textContent = `读取失败：${err.message}`; }
+    };
+    const copy = async (text, okMessage) => {
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast(okMessage);
+      } catch {
+        showToast('复制失败，请手动选中文本框复制', 'error');
+      }
+    };
+    enabled.addEventListener('change', async () => {
+      enabled.disabled = true;
+      try {
+        const data = await api('/api/mcp/enabled', { method: 'POST', body: { enabled: enabled.checked } });
+        render(data);
+        showToast(data.enabled ? 'MCP 已开启，可以复制配置给 AI 了' : 'MCP 已关闭');
+      } catch (err) {
+        enabled.checked = !enabled.checked;
+        showToast(err.message, 'error');
+      } finally { enabled.disabled = false; }
+    });
+    rotate.addEventListener('click', async () => {
+      if (!confirm('重新生成后旧 Token 会立即失效，AI 客户端里的旧配置也会连不上。继续吗？')) return;
+      rotate.disabled = true;
+      try {
+        render(await api('/api/mcp/rotate', { method: 'POST', body: {} }));
+        showToast('Token 已更新，请重新复制配置给 AI');
+      } catch (err) { showToast(err.message, 'error'); }
+      finally { rotate.disabled = false; }
+    });
+    document.getElementById('mcpCopyUrl').addEventListener('click', () => copy(info?.url, 'MCP 地址已复制'));
+    document.getElementById('mcpCopyUrlToken').addEventListener('click', () => copy(info?.url_with_token, '含 Token 的 MCP 地址已复制'));
+    document.getElementById('mcpCopyToken').addEventListener('click', () => copy(info?.token, 'MCP Token 已复制'));
+    document.getElementById('mcpCopyHttp').addEventListener('click', () => copy(info && httpConfig(), 'HTTP 配置已复制'));
+    document.getElementById('mcpCopyStdio').addEventListener('click', () => copy(info && stdioConfig(), 'stdio 配置已复制'));
+    document.querySelector('[data-settings-tab="mcp"]')?.addEventListener('click', load);
+    load();
+  }
+
   /* ── 左栏：分组切换 + 折叠 ─────────────────────── */
 
   function setFilterCollapsed(collapsed, persist = true) {
@@ -1120,6 +1249,7 @@
     const tabs = document.querySelectorAll('.rail-tab');
     const panels = document.querySelectorAll('[data-rail-panel]');
     if (!tabs.length) return;
+    if (name === 'scan') name = 'grab'; // 旧版记住的页签已删除
     tabs.forEach((tab) => {
       const on = tab.dataset.rail === name;
       tab.classList.toggle('is-active', on);
@@ -1128,17 +1258,7 @@
     panels.forEach((panel) => {
       panel.hidden = panel.dataset.railPanel !== name;
     });
-    // 「筛选与下载」跟在抓取 / 数据扫描下面（同一块 DOM，切页时搬过去，不复制）
-    const filterBlock = document.getElementById('filterBlock');
-    const activePanel = document.querySelector(`[data-rail-panel="${name}"]`);
-    if (filterBlock && activePanel) {
-      if (name === 'grab' || name === 'scan') {
-        if (filterBlock.parentElement !== activePanel) activePanel.appendChild(filterBlock);
-        filterBlock.hidden = false;
-      } else {
-        filterBlock.hidden = true;
-      }
-    }
+    // 筛选条件由 enhance.js 放到顶栏「筛选」浮层，切左栏标签时不再搬动它。
     if (persist) {
       try {
         localStorage.setItem('pixiv-rail-tab', name);
@@ -1180,12 +1300,14 @@
   /* ── 背景图与界面透明度 ─────────────────────────── */
 
   const UI_STYLE_KEY = 'pixiv-ui-appearance';
+  const DEFAULT_UI_STYLE = { blur: 4, glassBlur: 4, maskBlur: 2, cardAlpha: 0.59, btnAlpha: 0.59, font: 'default' };
 
   function clampNumber(value, min, max) {
     return Math.min(max, Math.max(min, value));
   }
 
   function applyUiAppearance() {
+    state.ui.btnAlpha = state.ui.cardAlpha;
     const ui = state.ui;
     const root = document.documentElement;
     root.style.setProperty('--ui-bg-blur', `${ui.blur}px`);
@@ -1231,8 +1353,11 @@
   }
 
   function loadUiAppearance() {
+    let hasSaved = false;
     try {
-      const saved = JSON.parse(localStorage.getItem(UI_STYLE_KEY) || '{}') || {};
+      const raw = localStorage.getItem(UI_STYLE_KEY);
+      hasSaved = raw !== null;
+      const saved = JSON.parse(raw || '{}') || {};
       if (Number.isFinite(saved.blur)) state.ui.blur = clampNumber(saved.blur, 0, 24);
       if (Number.isFinite(saved.glassBlur)) state.ui.glassBlur = clampNumber(saved.glassBlur, 0, 24);
       if (Number.isFinite(saved.maskBlur)) state.ui.maskBlur = clampNumber(saved.maskBlur, 0, 24);
@@ -1240,6 +1365,8 @@
       if (Number.isFinite(saved.btnAlpha)) state.ui.btnAlpha = clampNumber(saved.btnAlpha, 0, 1);
       if (saved.font === 'kuaile' || saved.font === 'default') state.ui.font = saved.font;
     } catch { /* 忽略坏数据 */ }
+    state.ui.defaultPresetPending = !hasSaved;
+    if (!hasSaved) Object.assign(state.ui, DEFAULT_UI_STYLE);
     applyUiAppearance();
   }
 
@@ -1397,6 +1524,7 @@
       els.cardAlpha.addEventListener('input', () => {
         const raw = Number(els.cardAlpha.value);
         state.ui.cardAlpha = clampNumber(Number.isFinite(raw) ? raw / 100 : 1, 0, 1);
+        state.ui.btnAlpha = state.ui.cardAlpha; // 面板和按钮合用一根“透明度”滑杆
         applyUiAppearance();
         saveUiAppearance();
       });
@@ -1577,6 +1705,8 @@
     }
     const workId = ids[0];
     els.singleExtractBtn.disabled = true;
+    state.singleId = 0;
+    if (els.singleRawRow) els.singleRawRow.hidden = true;
     els.singleNote.dataset.tone = '';
     els.singleNote.textContent = `正在提取作品 ${workId}…`;
     try {
@@ -1710,7 +1840,8 @@
     const exposure = detail.exposure || {};
 
     els.residueHint.textContent = `作品 ${item.id}《${(item.title || '').slice(0, 40)}》`
-      + ` · 第一页 · ${Number(item.page_count) || 1} 页`;
+      + ` · 第一页 · ${Number(item.page_count) || 1} 页`
+      + (verdict.partial ? ' · 正在补全完整数据…' : '');
     els.residueExposure.textContent = '';
     if (exposure.summary) {
       els.residueExposure.dataset.level = exposure.level || '';
@@ -1751,6 +1882,7 @@
         bytes: verdict.bytes,
         damaged: Boolean(verdict.damaged),
         field_count: verdict.field_count,
+        partial: Boolean(verdict.partial),
         markers,
         evidence,
         detail,
@@ -1762,6 +1894,22 @@
       } else {
         els.residueDialog.setAttribute('open', '');
       }
+    }
+    if (verdict.partial && !verdict._enriching) {
+      verdict._enriching = true;
+      api('/api/browse/scan', {
+        method: 'POST',
+        body: { ids: [item.id], quick: false },
+      }).then((data) => {
+        const fresh = (data.results || {})[String(item.id)];
+        if (!fresh || !fresh.ok) throw new Error('完整数据读取失败');
+        Object.assign(verdict, fresh);
+        verdict._enriching = false;
+        if (els.residueDialog && els.residueDialog.open) showResidueData(item, verdict);
+      }).catch((err) => {
+        verdict._enriching = false;
+        showToast(`完整数据读取失败：${err.message}`, 'error');
+      });
     }
   }
 
@@ -2901,7 +3049,7 @@
       ? `共 ${total} 个作品 · 已加载 ${items.length} 个`
       : '没有找到作品';
     els.libStats.textContent = (total || items.length)
-      ? `命中 ${hits} · 普通下载 ${downloaded} · 扫描 ${scanned}` +
+      ? `数据残留 ${hits}` +
         (items.length ? ` · 已加载 ${humanBytes(bytes)}` : '')
       : '';
     els.libGroups.textContent = '';
@@ -2991,7 +3139,7 @@
   async function deleteSelectedLibrary() {
     const dirs = Array.from(state.library.selected);
     if (!dirs.length) return;
-    if (!window.confirm(`确定永久删除选中的 ${dirs.length} 个作品吗？\n\n会删除对应的作品文件夹和里面的图片，不能恢复。`)) {
+    if (!(await askConfirm(`确定永久删除选中的 ${dirs.length} 个作品吗？\n\n会删除对应的作品文件夹和里面的图片，不能恢复。`, '永久删除'))) {
       return;
     }
     await deleteLibraryDirs(dirs);
@@ -3000,7 +3148,7 @@
   async function deleteCurrentLibraryItem() {
     const item = state.library.viewer;
     if (!item) return;
-    if (!window.confirm(`确定永久删除「${item.title}」吗？\n\n会删除整个作品文件夹和里面的图片，不能恢复。`)) {
+    if (!(await askConfirm(`确定永久删除「${item.title}」吗？\n\n会删除整个作品文件夹和里面的图片，不能恢复。`, '永久删除'))) {
       return;
     }
     await deleteLibraryDirs([item.dir]);
@@ -3017,6 +3165,7 @@
   function createLibraryCard(item) {
     const card = document.createElement('article');
     card.className = 'library-card' + (state.library.selected.has(item.dir) ? ' is-selected' : '');
+    if (item.hit) card.classList.add('has-residue');
     card.dataset.dir = item.dir;
     card.tabIndex = 0;
     card.setAttribute('role', 'button');
@@ -3090,6 +3239,7 @@
   function openLibraryViewer(item) {
     if (!item || !Array.isArray(item.images) || !item.images.length) return;
     state.library.viewer = item;
+    dispatchEvent(new CustomEvent('vx-work', { detail: { box: 'libViewer', id: item.id, author: item.author } }));
     state.library.detail = null;
     state.library.page = 0;
     els.libViewer.hidden = false;
@@ -3355,11 +3505,18 @@
   function closeLibraryDialog() {
     closeLibraryViewer();
     clearTimeout(state.library.timer);
-    try {
-      els.libraryDialog.close();
-    } catch {
-      els.libraryDialog.removeAttribute('open');
-    }
+    // 先播收起动画再真正关闭
+    const box = els.libraryDialog;
+    if (!box.open || box.classList.contains('is-closing')) return;
+    box.classList.add('is-closing');
+    setTimeout(() => {
+      box.classList.remove('is-closing');
+      try {
+        box.close();
+      } catch {
+        box.removeAttribute('open');
+      }
+    }, 160);
   }
 
   /* ── 网络与设置 ─────────────────────────────────── */
@@ -3756,7 +3913,7 @@
         : '只按这些 ID 取作品本身，不去找相似；取到后直接勾选下载。最多 10 个。';
       delete els.idNote.dataset.tone;
     } else if (!n) {
-      els.idNote.textContent = '从 2 到 10 个作品里提取画风标签，再按标签相似度寻找同风格作品。';
+      els.idNote.textContent = '填 2 到 10 个作品，按它们共同的画风找相似。';
       delete els.idNote.dataset.tone;
     } else if (n === 1) {
       els.idNote.textContent = '已识别 1 个作品，建议再补几个，画风标签会更准。';
@@ -4165,6 +4322,10 @@
 
   function currentPreviewPayload() {
     const isUser = state.mode === 'user';
+    const limit = state.pageMode === 'page' ? state.pageSize : Number(els.limitSelect.value);
+    // 标签搜索默认只要 20 个：以前不管数量都先抓 5 页（漫画还要再搜 2 页），
+    // 每次刷新要串行等 6 个 API 间隔。按数量估算页数，剩下的由“加载更多”接上。
+    const tagPages = Math.min(5, Math.max(1, Math.ceil((Number(limit) || 20) / 30)));
     return {
       mode: state.mode,
       tags: (state.mode === 'tag' || state.mode === 'similar') ? state.tags : [],
@@ -4174,9 +4335,9 @@
       ...blockedAuthorPayload(),
       work_type: getWorkType(),
       sort: els.sortSelect.value,
-      limit: state.pageMode === 'page' ? state.pageSize : Number(els.limitSelect.value),
+      limit,
       min_bookmarks: Math.max(0, Number(els.bookmarkInput.value) || 0),
-      pages: state.pageMode === 'page' ? 1 : (isUser ? 2 : 5),
+      pages: state.pageMode === 'page' ? 1 : (state.mode === 'tag' ? tagPages : (isUser ? 2 : 5)),
       seed_tag_limit: Number(els.seedTagLimit.value),
       include_related: els.includeRelated.checked,
       skip_existing: els.skipExisting.checked,
@@ -4386,7 +4547,7 @@
       const existing = new Set(state.items.map((item) => item.id));
       state.items = state.items.concat(incoming.filter((item) => !existing.has(item.id)));
       incoming.forEach((item) => {
-        if (!state.picked.has(item.id)) state.picked.set(item.id, true);
+        if (!state.picked.has(item.id)) state.picked.set(item.id, false);
       });
     }
     renderGrid();
@@ -4563,7 +4724,7 @@
   /* ── 逛逛：独立窗口的发现流 ─────────────────────── */
 
   const BROWSE_LIMIT = 24;
-  const BROWSE_SCAN_CHUNK = 8;
+  const BROWSE_SCAN_CHUNK = 4;
 
   function browseState() {
     if (!state.browse) {
@@ -4611,6 +4772,7 @@
   }
 
   function openBrowseWindow() {
+    if (els.browseWindow) keepOpen(els.browseWindow);
     if (!els.browseWindow) return;
     els.browseWindow.hidden = false;
     document.body.classList.add('browse-open');
@@ -4631,10 +4793,40 @@
     }
   }
 
+  // 先播收起动画再隐藏；中途重新打开会取消动画，done 不会执行
+  function fadeClose(node, done) {
+    if (node.hidden || !node.animate) { done(); return; }
+    node.getAnimations().forEach((a) => a.cancel());
+    node.animate([{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'scale(.95)' }],
+      { duration: 180, easing: 'ease-in', fill: 'forwards', id: 'closing' }).onfinish = (e) => {
+      done();
+      e.target.cancel();
+    };
+  }
+
+  function keepOpen(node) {
+    node.getAnimations?.().filter((a) => a.id === 'closing').forEach((a) => a.cancel());
+  }
+
+  window.vxSnapshot = () => ({ items: state.items || [], payload: currentPreviewPayload() });
+  window.vxToast = showToast;
+  window.vxClearMainSelection = () => {
+    state.picked = new Map();
+    syncSelectAll();
+    updateDownloadButton();
+  };
+  window.vxClearLibrarySelection = () => {
+    state.library.selected.clear();
+    renderLibrary();
+  };
+  addEventListener('vx-open', (e) => openBrowseViewer(e.detail));
+
   function closeBrowseWindow() {
     if (!els.browseWindow) return;
-    els.browseWindow.hidden = true;
-    document.body.classList.remove('browse-open');
+    fadeClose(els.browseWindow, () => {
+      els.browseWindow.hidden = true;
+      document.body.classList.remove('browse-open');
+    });
     // 关窗即暂停自动扫描：队列保留，重新打开时继续，不在后台偷跑
     const closedBrowse = browseState();
     closedBrowse.paused = true;
@@ -4930,10 +5122,10 @@
     renderGrid();
   }
 
-  function clearBlockedAuthors() {
+  async function clearBlockedAuthors() {
     if (!state.blockedAuthorIds.size) return;
     const count = state.blockedAuthorIds.size;
-    if (!window.confirm(`清空拉黑名单（${count} 位作者）？清空后他们的作品会重新显示。`)) return;
+    if (!(await askConfirm(`清空拉黑名单（${count} 位作者）？清空后他们的作品会重新显示。`, '清空'))) return;
     state.blockedAuthorIds.clear();
     state.blockedAuthorNames.clear();
     persistBlockedAuthors();
@@ -5009,10 +5201,12 @@
     } else if (verdict.ai) {
       badge.className = 'browse-badge is-ai';
       badge.textContent = '有数据残留';
+      badge.title = (verdict.markers || []).join(' · ') || '第一页检出元数据残留';
       bindResidueBadge(badge, item, verdict, false);
     } else {
       badge.className = 'browse-badge is-clean';
       badge.textContent = '无残留';
+      badge.title = '第一页没有发现元数据残留';
       bindResidueBadge(badge, item, verdict, false);
     }
     return badge;
@@ -5027,6 +5221,7 @@
     const card = document.createElement('article');
     card.className = 'browse-card';
     card.dataset.id = String(item.id);
+    card.dataset.ai = item.is_ai ? '1' : '';
 
     const thumb = document.createElement('button');
     thumb.type = 'button';
@@ -5338,7 +5533,7 @@
     const browse = browseState();
     const data = await api('/api/browse/scan', {
       method: 'POST',
-      body: { ids: items.map((item) => item.id) },
+      body: { ids: items.map((item) => item.id), quick: true },
     });
     const results = data.results || {};
     let ai = 0;
@@ -5591,29 +5786,46 @@
   }
 
   function renderMenuPrefs() {
+    const GROUPS = [
+      ['查看', ['view', 'detail', 'pixiv']],
+      ['下载', ['download', 'pick', 'seed']],
+      ['加入抓取', ['addId', 'addTags', 'tagsStyle', 'tagsAll']],
+      ['Pixiv 操作', ['bookmarkPublic', 'bookmarkPrivate', 'follow', 'block']],
+      ['复制', ['copyTags', 'copyLink', 'copyId']],
+    ];
     const build = (container, defs, scope) => {
       if (!container) return;
       container.textContent = '';
-      defs.forEach((def) => {
-        const label = document.createElement('label');
-        label.className = 'check';
-        const input = document.createElement('input');
-        input.type = 'checkbox';
-        input.checked = menuPrefEnabled(scope, def.id);
-        input.addEventListener('change', () => {
-          const set = new Set((state.menuPrefs && state.menuPrefs[scope]) || []);
-          if (input.checked) set.add(def.id);
-          else set.delete(def.id);
-          state.menuPrefs[scope] = Array.from(set);
-          saveMenuPrefs();
+      const byId = new Map(defs.map((def) => [def.id, def]));
+      GROUPS.forEach(([title, ids]) => {
+        const rows = ids.map((id) => byId.get(id)).filter(Boolean);
+        if (!rows.length) return;
+        const group = document.createElement('div');
+        group.className = 'menu-group';
+        const head = document.createElement('h5');
+        head.textContent = title;
+        group.appendChild(head);
+        rows.forEach((def) => {
+          const label = document.createElement('label');
+          label.className = 'menu-switch';
+          const input = document.createElement('input');
+          input.type = 'checkbox';
+          input.checked = menuPrefEnabled(scope, def.id);
+          input.addEventListener('change', () => {
+            const set = new Set((state.menuPrefs && state.menuPrefs[scope]) || []);
+            if (input.checked) set.add(def.id);
+            else set.delete(def.id);
+            state.menuPrefs[scope] = Array.from(set);
+            saveMenuPrefs();
+          });
+          const text = document.createElement('span');
+          text.textContent = def.label;
+          const knob = document.createElement('i');
+          knob.setAttribute('aria-hidden', 'true');
+          label.append(text, input, knob);
+          group.appendChild(label);
         });
-        const box = document.createElement('span');
-        box.className = 'check-box';
-        box.setAttribute('aria-hidden', 'true');
-        const text = document.createElement('span');
-        text.textContent = def.label;
-        label.append(input, box, text);
-        container.appendChild(label);
+        container.appendChild(group);
       });
     };
     build(els.menuPrefsBrowse, BROWSE_MENU_DEFS, 'browse');
@@ -5864,6 +6076,7 @@
     if (!jobId || browse.jobId !== jobId) return;
     try {
       const data = await api(`/api/jobs/${encodeURIComponent(jobId)}`);
+      if (browseState().jobId !== jobId) return;  // 已经切换到更新的逛逛下载
       const job = data.job;
       if (!job) return;
       if (els.browseJobText) els.browseJobText.textContent = browseJobLine(job);
@@ -5874,6 +6087,7 @@
       }
       browse.jobTimer = setTimeout(() => pollBrowseJob(jobId), 1200);
     } catch (err) {
+      if (browseState().jobId !== jobId) return;
       if (els.browseJobText) els.browseJobText.textContent = `读取进度失败：${err.message}`;
       browse.jobTimer = setTimeout(() => pollBrowseJob(jobId), 2500);
     }
@@ -5884,9 +6098,14 @@
     clearTimeout(browse.jobTimer);
     browse.jobTimer = null;
     browse.jobId = '';
-    state.jobId = null;
-    els.dock.dataset.state = 'idle';
-    els.cancelBtn.hidden = true;
+    // 这期间可能已经从别处又点了一个下载并接管了主进度条；不要把它清掉。
+    if (state.jobId === job.id) {
+      state.jobId = null;
+      els.dock.dataset.state = 'idle';
+      els.cancelBtn.hidden = true;
+      updateDownloadButton();
+      updateStopAllVisibility();
+    }
     const done = Number(job.done_works) || 0;
     const failed = Number(job.failed_works) || 0;
     const bytes = humanBytes(Number(job.total_bytes) || 0);
@@ -5933,16 +6152,13 @@
       showToast('请先连接账号（右上角「连接账号」或重启程序自动连接）', 'error');
       return;
     }
-    if (state.jobId) {
-      showToast('已有下载任务在跑：等它结束，或点进度条上的「停止」', 'error');
-      return;
-    }
+    const wasBusy = Boolean(state.jobId);
     const label = button ? button.textContent : '';
     if (button) {
       button.disabled = true;
       button.textContent = '创建任务…';
     }
-    showToast(`正在创建下载任务：${item.title || item.id}`);
+    showToast(wasBusy ? `正在加入下载队列：${item.title || item.id}` : `正在创建下载任务：${item.title || item.id}`);
     try {
       const data = await api('/api/download', {
         method: 'POST',
@@ -5964,6 +6180,19 @@
         },
       });
       const browse = browseState();
+      if (!data.job_id) {
+        if (button) {
+          button.disabled = false;
+          button.textContent = label || '下载到库';
+        }
+        const parts = [];
+        if (data.already) parts.push(`已在库 ${data.already}`);
+        if (data.queued) parts.push(`队列中 ${data.queued}`);
+        const message = `没有新作品可下载${parts.length ? `：${parts.join('，')}` : ''}`;
+        updateDownloadButton();
+        showToast(message);
+        return;
+      }
       state.jobId = data.job_id;
       browse.jobId = data.job_id;
       browse.jobItem = item;
@@ -5974,11 +6203,8 @@
       els.retryFailedBtn.hidden = true;
       els.sparkNote.hidden = true;
       els.logWrap.hidden = false;
-      setBrowseJobBar(true);
-      if (els.browseJobText) els.browseJobText.textContent = `准备下载：${item.title || item.id}`;
-      if (els.browseJobBar) els.browseJobBar.style.width = '6%';
       pollBrowseJob(data.job_id);
-      showToast(`已在逛逛里开始下载：${item.title || item.id}`);
+      showToast(wasBusy ? `已加入下载队列：${item.title || item.id}` : `已在逛逛里开始下载：${item.title || item.id}`);
     } catch (err) {
       if (button) {
         button.disabled = false;
@@ -6081,6 +6307,26 @@
     if (!els.browseWindow) return;
     els.browseCloseBtn.addEventListener('click', closeBrowseWindow);
     els.browseRefreshBtn.addEventListener('click', () => loadBrowse(true));
+    const topToggle = document.getElementById('browseTopToggle');
+    const applyTopCollapsed = (collapsed, persist) => {
+      els.browseWindow.classList.toggle('top-collapsed', collapsed);
+      if (topToggle) {
+        topToggle.textContent = collapsed ? '展开顶部' : '收起顶部';
+        topToggle.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+        topToggle.title = collapsed ? '展开标题、来源和筛选区' : '收起标题、来源和筛选区，给作品列表腾空间';
+      }
+      if (persist) {
+        try { localStorage.setItem('pixiv-browse-top-collapsed', collapsed ? '1' : '0'); } catch { /* 隐私模式忽略 */ }
+      }
+    };
+    let savedTopCollapsed = false;
+    try { savedTopCollapsed = localStorage.getItem('pixiv-browse-top-collapsed') === '1'; } catch { /* 隐私模式忽略 */ }
+    applyTopCollapsed(savedTopCollapsed, false);
+    if (topToggle) {
+      topToggle.addEventListener('click', () => applyTopCollapsed(!els.browseWindow.classList.contains('top-collapsed'), true));
+    }
+    const queueBtn = document.getElementById('browseQueueBtn');
+    if (queueBtn) queueBtn.addEventListener('click', () => document.querySelector('.dl-btn')?.click());
     els.browseSources.addEventListener('click', (event) => {
       const button = event.target.closest('button[data-source]');
       if (!button) return;
@@ -6244,6 +6490,7 @@
       });
     }
     if (els.browseAutoScan) {
+      // 默认开启自动扫描（当前发布默认）；不想扫可在逛逛里取消勾选。
       let saved = '1';
       try {
         saved = localStorage.getItem('pixiv-browse-autoscan') || '1';
@@ -6273,16 +6520,20 @@
 
   function closeBrowseViewer() {
     if (!els.browseViewer) return;
-    els.browseViewer.hidden = true;
-    els.bvImg.removeAttribute('src');
-    els.bvThumbs.textContent = '';
-    els.bvTags.textContent = '';
     state.browseViewer = null;
+    fadeClose(els.browseViewer, () => {
+      els.browseViewer.hidden = true;
+      els.bvImg.removeAttribute('src');
+      els.bvThumbs.textContent = '';
+      els.bvTags.textContent = '';
+    });
   }
 
   async function openBrowseViewer(item) {
+    if (els.browseViewer) keepOpen(els.browseViewer);
     if (!item || !item.id || !els.browseViewer) return;
     state.browseViewer = { item, pages: [], index: 0, tags: [], author: item.author || {} };
+    dispatchEvent(new CustomEvent('vx-work', { detail: { box: 'browseViewer', id: item.id, author: item.author } }));
     els.browseViewer.hidden = false;
     els.bvTitle.textContent = item.title || `作品 ${item.id}`;
     els.bvMeta.textContent = '读取中…';
@@ -6408,7 +6659,7 @@
     if (els.idNote) {
       els.idNote.textContent = isExact
         ? '只按这些 ID 取作品本身，不去找相似；取到后直接勾选下载。最多 10 个。'
-        : '从 2 到 10 个作品里提取画风标签，再按标签相似度寻找同风格作品。';
+        : '填 2 到 10 个作品，按它们共同的画风找相似。';
     }
   }
 
@@ -6586,11 +6837,11 @@
     let scanned = 0;
     let failed = 0;
     try {
-      for (let i = 0; i < targets.length; i += 8) {
-        const chunk = targets.slice(i, i + 8);
+      for (let i = 0; i < targets.length; i += 2) {
+        const chunk = targets.slice(i, i + 2);
         const data = await api('/api/browse/scan', {
           method: 'POST',
-          body: { ids: chunk.map((item) => item.id) },
+          body: { ids: chunk.map((item) => item.id), quick: true },
         });
         const results = data.results || {};
         Object.keys(results).forEach((key) => {
@@ -6795,13 +7046,14 @@
     const card = document.createElement('article');
     card.className = 'card';
     card.dataset.id = String(item.id);
-    card.dataset.picked = 'true';
+    card.dataset.ai = item.is_ai ? '1' : '';
+    card.dataset.picked = String(Boolean(state.picked.get(item.id)));
 
     const pick = document.createElement('label');
     pick.className = 'pick';
     const cb = document.createElement('input');
     cb.type = 'checkbox';
-    cb.checked = true;
+    cb.checked = Boolean(state.picked.get(item.id));
     cb.setAttribute('aria-label', `选择作品 ${item.title || item.id}`);
     const setCardPicked = (on) => {
       state.picked.set(item.id, on);
@@ -6853,6 +7105,7 @@
       const badge = document.createElement('span');
       badge.className = 'residue-badge';
       badge.textContent = '有数据残留';
+      badge.title = verdict.evidence || '检测到生成参数残留';
       bindResidueBadge(badge, item, verdict);
       thumbWrap.appendChild(badge);
     }
@@ -6943,13 +7196,13 @@
     const running = Boolean(state.jobId);
     const scanRunning = isScanRunning();
     const count = displayMainItems().reduce((n, item) => n + (state.picked.get(item.id) ? 1 : 0), 0);
-    const disabled = running || scanRunning || !state.connected || count === 0;
+    const disabled = scanRunning || !state.connected || count === 0;
     if (!state.scanning) els.scanBtn.disabled = running || scanRunning;
     els.cancelBtn.hidden = !running;
     if (els.topCancelBtn) els.topCancelBtn.hidden = !running;
     if (els.downloadTopBtn) {
       els.downloadTopBtn.disabled = disabled;
-      els.downloadTopBtn.textContent = count > 0 && !running ? `下载所选 ${count} 个` : '下载所选';
+      els.downloadTopBtn.textContent = count > 0 ? `下载所选 ${count} 个` : '下载所选';
     }
   }
 
@@ -6960,7 +7213,6 @@
       showToast('请先连接账号', 'error');
       return;
     }
-    if (state.jobId) return;
     if (isScanRunning()) {
       showToast('AI 扫描进行中，请先关闭扫描', 'error');
       return;
@@ -6978,6 +7230,7 @@
       return;
     }
     if (els.downloadTopBtn) els.downloadTopBtn.disabled = true;
+    const wasBusy = Boolean(state.jobId);
     setScanState(`准备下载 ${pickedItems.length} 个作品…`);
     try {
       const data = await api('/api/download', {
@@ -6999,7 +7252,18 @@
           skip_existing: els.skipExisting.checked,
         },
       });
+      if (!data.job_id) {
+        const parts = [];
+        if (data.already) parts.push(`已在库 ${data.already}`);
+        if (data.queued) parts.push(`队列中 ${data.queued}`);
+        const message = `没有新作品可下载${parts.length ? `：${parts.join('，')}` : ''}`;
+        updateDownloadButton();
+        setScanState(message);
+        showToast(message);
+        return;
+      }
       state.jobId = data.job_id;
+      updateDownloadButton();
       els.dock.dataset.state = 'running';
       if (els.topCancelBtn) els.topCancelBtn.hidden = false;
       els.openOutputBtn.hidden = true;
@@ -7009,7 +7273,7 @@
       els.logWrap.hidden = false;
       state.sparkPoints = [];
       resetProgress(pickedItems.length);
-      showToast('下载任务已开始');
+      showToast(wasBusy ? `已加入下载队列：${pickedItems.length} 个作品` : '下载任务已开始');
       pollJob();
     } catch (err) {
       showToast(err.message, 'error');
@@ -7058,6 +7322,7 @@
     state.pollTimer = setTimeout(async () => {
       try {
         const data = await api(`/api/jobs/${encodeURIComponent(jobId)}`);
+        if (state.jobId !== jobId) return;  // 已经切换到更新的下载任务
         state.pollFailures = 0;
         applyJob(data.job);
         if (data.job && ['done', 'cancelled', 'error'].includes(data.job.state)) {
@@ -7066,6 +7331,7 @@
           pollJob();
         }
       } catch (err) {
+        if (state.jobId !== jobId) return;
         state.pollFailures += 1;
         if (state.pollFailures >= 4) {
           state.jobId = null;
@@ -7319,9 +7585,17 @@
 
   function scanConfigPayload() {
     const payload = currentPreviewPayload();
+    // 选了画风（或没填标签）时按标签搜索，并加上 AIイラスト 提高命中密度
+    const style = document.getElementById('scanStyle').value;
+    let tags = payload.tags;
+    if (payload.mode === 'tag' && (style || !(tags && tags.length))) {
+      tags = [...(tags || []), style, 'AIイラスト'].filter(Boolean);
+    }
     return {
       mode: payload.mode,
-      tags: payload.tags,
+      tags,
+      families: Array.from(document.querySelectorAll('[data-family]:checked'), (n) => n.dataset.family),
+      skip_scanned: !document.getElementById('scanAgain').checked,
       ids: payload.ids,
       r18: payload.r18,
       exclude_r18g: excludeR18GEnabled(),
@@ -7333,6 +7607,10 @@
       pages_limit: Number(els.pagesSelect.value) || 0,
       concurrency: Number(els.concurrencyInput.value),
       batch_size: getScanBatchSize(),
+      hits_goal: Number(document.getElementById('scanGoal').value),
+      max_inspect: Number(document.getElementById('scanMax').value),
+      full_hits: document.getElementById('scanFullHits').checked,
+      keep_misses: document.getElementById('scanKeepMisses').checked,
     };
   }
 
@@ -7430,7 +7708,7 @@
       showToast('按作者方向请用结果工具栏的扫描；AI 扫描请切到找作品或相关推荐', 'error');
       return;
     }
-    if (state.mode === 'tag' && !state.tags.length) {
+    if (state.mode === 'tag' && !state.tags.length && !scanConfigPayload().tags.length) {
       els.aiScanToggle.checked = false;
       setScanStatus('请先添加标签', 'error');
       showToast('请先添加至少一个标签', 'error');
@@ -7457,6 +7735,7 @@
         previewItems = Array.isArray(data.items) ? data.items : [];
       } else {
         const payload = currentPreviewPayload();
+        if (config.mode === 'tag') payload.tags = config.tags;
         payload.limit = Number(config.batch_size) || 10;
         const data = await api('/api/preview', { method: 'POST', body: payload });
         previewItems = Array.isArray(data.items) ? data.items : [];
@@ -7495,7 +7774,7 @@
       showToast('请先连接账号再开启 AI 扫描', 'error');
       return;
     }
-    if (state.mode === 'tag' && !state.tags.length) {
+    if (state.mode === 'tag' && !state.tags.length && !scanConfigPayload().tags.length) {
       els.aiScanToggle.checked = false;
       setScanStatus('请先添加标签', 'error');
       showToast('请先添加至少一个标签', 'error');
@@ -7782,6 +8061,12 @@
       actions.append(detail, openDir);
 
       body.append(title, meta);
+      if (hit.model) {
+        const model = document.createElement('p');
+        model.className = 'scan-model';
+        model.textContent = `${{ anima: 'Anima', sdxl: 'SDXL 系' }[hit.family] || '其他'} · ${hit.model}`;
+        body.append(model);
+      }
       if (exposureLine) body.append(exposureLine);
       body.append(keys, evidence, details, actions);
       card.append(thumb, body);
@@ -7838,6 +8123,13 @@
       container.appendChild(empty);
       return;
     }
+    const copy = document.createElement('button');
+    copy.type = 'button';
+    copy.className = 'btn btn-outline btn-sm';
+    copy.textContent = '复制全部参数';
+    copy.onclick = () => navigator.clipboard.writeText(entries.map(([k, v]) => `${k}\n${v}`).join('\n\n'))
+      .then(() => showToast('参数已复制'), () => showToast('复制失败，请手动选择文字', 'error'));
+    container.appendChild(copy);
     entries.forEach(([key, value]) => {
       const field = document.createElement('dl');
       field.className = 'exposure-field';
@@ -8043,6 +8335,7 @@
     bindIdAction();
     bindStopAll();
     bindAppSettings();
+    bindMcpSettings();
     setupAppearancePanel();
     bindRailNav();
     bindFilterCollapse();
@@ -8139,7 +8432,7 @@
     els.runSpeedtestBtn.addEventListener('click', runSpeedtest);
     els.saveSettingsBtn.addEventListener('click', saveSettingsFromForm);
     els.historyClose.addEventListener('click', closeHistoryDialog);
-    els.scanHistoryBtn.addEventListener('click', openHistoryDialog);
+    if (els.scanHistoryBtn) els.scanHistoryBtn.addEventListener('click', openHistoryDialog);
     els.historyBackBtn.addEventListener('click', showHistoryList);
     els.historySearch.addEventListener('input', () => {
       clearTimeout(state.history.timer);
@@ -8267,6 +8560,7 @@
       state.hasKeyFile = !!cfg.has_key;
       applySettingsToUi(cfg.settings || null);
       bindBgPanel();
+      await useDefaultUiPresetIfPending();
       probeBackground();
       if (cfg.has_key) {
         els.keySource.textContent = '已从密钥文件读取';
