@@ -978,6 +978,8 @@
       <p class="hint" id="browseStatus">正在打开…</p>
     </div>
     <div class="browse-head-actions">
+      <button class="btn btn-quiet btn-sm" id="browseQueueBtn" type="button" title="查看正在下载和排队的任务">下载队列</button>
+      <button class="btn btn-quiet btn-sm" id="browseTopToggle" type="button" aria-expanded="true" title="收起标题、来源和筛选区，给作品列表腾空间">收起顶部</button>
       <button class="btn btn-outline btn-sm" id="browseRefreshBtn" type="button">刷新</button>
       <button class="icon-btn" id="browseCloseBtn" type="button" aria-label="关闭逛逛窗口">×</button>
     </div>
@@ -1062,13 +1064,6 @@
   <nav class="grid-pager browse-pager" id="browsePager" aria-label="逛逛翻页" hidden></nav>
   <div class="browse-feed" id="browseFeed"></div>
   <div id="browseSentinel" class="browse-sentinel" aria-hidden="true"></div>
-
-  <div class="browse-job" id="browseJob" hidden>
-    <span class="browse-job-dot" aria-hidden="true"></span>
-    <span class="browse-job-text" id="browseJobText">下载中…</span>
-    <span class="browse-job-track"><i id="browseJobBar"></i></span>
-    <button class="btn btn-quiet btn-sm" id="browseJobStop" type="button">停止</button>
-  </div>
 
   <footer class="browse-foot">
     <button class="btn btn-outline btn-sm" id="browseMoreBtn" type="button" hidden>加载更多</button>

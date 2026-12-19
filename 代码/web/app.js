@@ -5957,6 +5957,7 @@
     if (!jobId || browse.jobId !== jobId) return;
     try {
       const data = await api(`/api/jobs/${encodeURIComponent(jobId)}`);
+      if (browseState().jobId !== jobId) return;  // 已经切换到更新的逛逛下载
       const job = data.job;
       if (!job) return;
       if (els.browseJobText) els.browseJobText.textContent = browseJobLine(job);
@@ -5967,6 +5968,7 @@
       }
       browse.jobTimer = setTimeout(() => pollBrowseJob(jobId), 1200);
     } catch (err) {
+      if (browseState().jobId !== jobId) return;
       if (els.browseJobText) els.browseJobText.textContent = `读取进度失败：${err.message}`;
       browse.jobTimer = setTimeout(() => pollBrowseJob(jobId), 2500);
     }
@@ -5977,9 +5979,14 @@
     clearTimeout(browse.jobTimer);
     browse.jobTimer = null;
     browse.jobId = '';
-    state.jobId = null;
-    els.dock.dataset.state = 'idle';
-    els.cancelBtn.hidden = true;
+    // 这期间可能已经从别处又点了一个下载并接管了主进度条；不要把它清掉。
+    if (state.jobId === job.id) {
+      state.jobId = null;
+      els.dock.dataset.state = 'idle';
+      els.cancelBtn.hidden = true;
+      updateDownloadButton();
+      updateStopAllVisibility();
+    }
     const done = Number(job.done_works) || 0;
     const failed = Number(job.failed_works) || 0;
     const bytes = humanBytes(Number(job.total_bytes) || 0);
@@ -6026,16 +6033,13 @@
       showToast('请先连接账号（右上角「连接账号」或重启程序自动连接）', 'error');
       return;
     }
-    if (state.jobId) {
-      showToast('已有下载任务在跑：等它结束，或点进度条上的「停止」', 'error');
-      return;
-    }
+    const wasBusy = Boolean(state.jobId);
     const label = button ? button.textContent : '';
     if (button) {
       button.disabled = true;
       button.textContent = '创建任务…';
     }
-    showToast(`正在创建下载任务：${item.title || item.id}`);
+    showToast(wasBusy ? `正在加入下载队列：${item.title || item.id}` : `正在创建下载任务：${item.title || item.id}`);
     try {
       const data = await api('/api/download', {
         method: 'POST',
@@ -6080,11 +6084,8 @@
       els.retryFailedBtn.hidden = true;
       els.sparkNote.hidden = true;
       els.logWrap.hidden = false;
-      setBrowseJobBar(true);
-      if (els.browseJobText) els.browseJobText.textContent = `准备下载：${item.title || item.id}`;
-      if (els.browseJobBar) els.browseJobBar.style.width = '6%';
       pollBrowseJob(data.job_id);
-      showToast(`已在逛逛里开始下载：${item.title || item.id}`);
+      showToast(wasBusy ? `已加入下载队列：${item.title || item.id}` : `已在逛逛里开始下载：${item.title || item.id}`);
     } catch (err) {
       if (button) {
         button.disabled = false;
@@ -6187,6 +6188,26 @@
     if (!els.browseWindow) return;
     els.browseCloseBtn.addEventListener('click', closeBrowseWindow);
     els.browseRefreshBtn.addEventListener('click', () => loadBrowse(true));
+    const topToggle = document.getElementById('browseTopToggle');
+    const applyTopCollapsed = (collapsed, persist) => {
+      els.browseWindow.classList.toggle('top-collapsed', collapsed);
+      if (topToggle) {
+        topToggle.textContent = collapsed ? '展开顶部' : '收起顶部';
+        topToggle.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+        topToggle.title = collapsed ? '展开标题、来源和筛选区' : '收起标题、来源和筛选区，给作品列表腾空间';
+      }
+      if (persist) {
+        try { localStorage.setItem('pixiv-browse-top-collapsed', collapsed ? '1' : '0'); } catch { /* 隐私模式忽略 */ }
+      }
+    };
+    let savedTopCollapsed = false;
+    try { savedTopCollapsed = localStorage.getItem('pixiv-browse-top-collapsed') === '1'; } catch { /* 隐私模式忽略 */ }
+    applyTopCollapsed(savedTopCollapsed, false);
+    if (topToggle) {
+      topToggle.addEventListener('click', () => applyTopCollapsed(!els.browseWindow.classList.contains('top-collapsed'), true));
+    }
+    const queueBtn = document.getElementById('browseQueueBtn');
+    if (queueBtn) queueBtn.addEventListener('click', () => document.querySelector('.dl-btn')?.click());
     els.browseSources.addEventListener('click', (event) => {
       const button = event.target.closest('button[data-source]');
       if (!button) return;
@@ -7057,13 +7078,13 @@
     const running = Boolean(state.jobId);
     const scanRunning = isScanRunning();
     const count = displayMainItems().reduce((n, item) => n + (state.picked.get(item.id) ? 1 : 0), 0);
-    const disabled = running || scanRunning || !state.connected || count === 0;
+    const disabled = scanRunning || !state.connected || count === 0;
     if (!state.scanning) els.scanBtn.disabled = running || scanRunning;
     els.cancelBtn.hidden = !running;
     if (els.topCancelBtn) els.topCancelBtn.hidden = !running;
     if (els.downloadTopBtn) {
       els.downloadTopBtn.disabled = disabled;
-      els.downloadTopBtn.textContent = count > 0 && !running ? `下载所选 ${count} 个` : '下载所选';
+      els.downloadTopBtn.textContent = count > 0 ? `下载所选 ${count} 个` : '下载所选';
     }
   }
 
@@ -7074,7 +7095,6 @@
       showToast('请先连接账号', 'error');
       return;
     }
-    if (state.jobId) return;
     if (isScanRunning()) {
       showToast('AI 扫描进行中，请先关闭扫描', 'error');
       return;
@@ -7092,6 +7112,7 @@
       return;
     }
     if (els.downloadTopBtn) els.downloadTopBtn.disabled = true;
+    const wasBusy = Boolean(state.jobId);
     setScanState(`准备下载 ${pickedItems.length} 个作品…`);
     try {
       const data = await api('/api/download', {
@@ -7124,6 +7145,7 @@
         return;
       }
       state.jobId = data.job_id;
+      updateDownloadButton();
       els.dock.dataset.state = 'running';
       if (els.topCancelBtn) els.topCancelBtn.hidden = false;
       els.openOutputBtn.hidden = true;
@@ -7133,7 +7155,7 @@
       els.logWrap.hidden = false;
       state.sparkPoints = [];
       resetProgress(pickedItems.length);
-      showToast('下载任务已开始');
+      showToast(wasBusy ? `已加入下载队列：${pickedItems.length} 个作品` : '下载任务已开始');
       pollJob();
     } catch (err) {
       showToast(err.message, 'error');
@@ -7182,6 +7204,7 @@
     state.pollTimer = setTimeout(async () => {
       try {
         const data = await api(`/api/jobs/${encodeURIComponent(jobId)}`);
+        if (state.jobId !== jobId) return;  // 已经切换到更新的下载任务
         state.pollFailures = 0;
         applyJob(data.job);
         if (data.job && ['done', 'cancelled', 'error'].includes(data.job.state)) {
@@ -7190,6 +7213,7 @@
           pollJob();
         }
       } catch (err) {
+        if (state.jobId !== jobId) return;
         state.pollFailures += 1;
         if (state.pollFailures >= 4) {
           state.jobId = null;

@@ -426,6 +426,12 @@ body.browse-open {
   overflow: hidden;
 }
 
+.browse-window.top-collapsed .browse-sources,
+.browse-window.top-collapsed .browse-options,
+.browse-window.top-collapsed .browse-toolbar {
+  display: none !important;
+}
+
 .browse-head {
   display: flex;
   align-items: flex-start;
