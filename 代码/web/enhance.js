@@ -881,6 +881,7 @@ window.vxTabs = (() => {
   // 扫描设置面板
   const btn = el('button', 'btn btn-quiet', '扫描设置');
   const ico = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 8V5h3M17 5h3v3M20 16v3h-3M7 19H4v-3M4 12h16"/></svg>';
+  btn.id = 'scanSettingsBtn';
   btn.type = 'button';
   const panel = el('div', 'dd scan-panel');
   panel.hidden = true;
@@ -1224,7 +1225,7 @@ let marks = [], favs = { folders: ['默认收藏夹'], items: [], set: { sync: f
     const syncModeRow = el('label', 'fv-sync-mode');
     syncModeRow.append(el('span', '', '同步方式'), syncMode);
     panel.append(el('strong', '', '收藏设置'), btn('完成', () => panel.close(), 'btn btn-primary btn-sm fv-ok'),check('sync', '自动同步到P站', '开启后按下面的方式同步（公开 / 私密）；移除时同时取消。关闭后只改本机。'),
-      syncModeRow, importer, el('small', '', '从 P 站导入会同时读取公开和私密收藏；只新增和标记，不删除任何本地收藏。'));
+      syncModeRow, importer, el('small', '', '从 P 站导入会同时读取公开和私密收藏；只新增和标记，不删除任何本地收藏。删除P站同步只删 P 站收藏，保留本机收藏。'));
     const each = (fn) => async (list, reload) => { for (const x of list) await fn(x); await saveFavs(); paintChips(); reload(); };
     const move = el('select', 'fv-move');
     paintChips();
@@ -1235,7 +1236,7 @@ let marks = [], favs = { folders: ['默认收藏夹'], items: [], set: { sync: f
         favs.folders.map((f) => ({ label: `移到「${f}」${s}`, disabled: sel.every((x) => x.folder === f), run: () => each((x) => { x.folder = f; })(sel, reload) })),
         [{ label: `同步到 P 站（公开）${s}`, run: () => each((x) => toPixiv(x, true, 'public'))(sel, reload) },
          { label: `同步到 P 站（私密）${s}`, run: () => each((x) => toPixiv(x, true, 'private'))(sel, reload) },
-         { label: `从 P 站取消${s}`, disabled: !sel.some((x) => x.pixiv), run: () => each((x) => toPixiv(x, false))(sel, reload) }],
+         { label: `删除P站同步${s}`, disabled: !sel.some((x) => x.pixiv), run: () => each((x) => toPixiv(x, false))(sel, reload) }],
         [{ label: `移除收藏${s}`, danger: true, run: () => each(async (x) => { if (favs.set.sync && x.pixiv) await toPixiv(x, false); favs.items = favs.items.filter((y) => y !== x); })(sel, reload) }],
       ];
     };
@@ -1255,7 +1256,7 @@ let marks = [], favs = { folders: ['默认收藏夹'], items: [], set: { sync: f
         }],
         ['同步到P站（公开）', each((x) => toPixiv(x, true, 'public'))],
         ['同步到P站（私密）', each((x) => toPixiv(x, true, 'private'))],
-        ['从P站取消', each((x) => toPixiv(x, false))],
+        ['删除P站同步', each((x) => toPixiv(x, false))],
         ['移除收藏', each(async (x) => { if (favs.set.sync && x.pixiv) await toPixiv(x, false); favs.items = favs.items.filter((y) => y !== x); })],
       ],
       fetch: async () => { await window.vxMemoLoad(favs.items.map((x) => x.id)); return { items: filtered() }; },
@@ -1610,4 +1611,63 @@ let marks = [], favs = { folders: ['默认收藏夹'], items: [], set: { sync: f
       }
     });
   }
+}
+
+/* ═══ hover-panels ═══ */
+{
+  // 顶栏这四个入口：鼠标移上去就向下展开；移到面板里保持，离开后收起。
+  // 点击仍然可用，但已经展开时点击不会再把面板关掉。
+  const pairs = [
+    { btn: document.getElementById('filterTopBtn'), panel: document.querySelector('.filter-dd'), kind: 'dd' },
+    { btn: document.getElementById('scanSettingsBtn'), panel: document.querySelector('.dd.scan-panel'), kind: 'dd' },
+    { btn: document.getElementById('settingsBtn'), panel: document.getElementById('appSettings'), kind: 'dialog' },
+    { btn: document.getElementById('appearanceBtn'), panel: document.getElementById('appearancePop'), kind: 'dd' },
+  ].filter((p) => p.btn && p.panel);
+  const isOpen = (p) => p.kind === 'dialog' ? p.panel.open : !p.panel.hidden;
+  const closePanel = (p) => {
+    p.pinned = false;
+    if (p.kind === 'dialog') {
+      if (p.panel.open) p.panel.close();
+    } else {
+      p.panel.hidden = true;
+      if (p.btn.hasAttribute('aria-expanded')) p.btn.setAttribute('aria-expanded', 'false');
+    }
+  };
+  const openPanel = (p) => {
+    if (isOpen(p)) return;
+    p.pinned = false;
+    for (const other of pairs) if (other !== p) closePanel(other);
+    p.btn.click();
+  };
+  for (const p of pairs) {
+    let timer = 0;
+    const cancel = () => clearTimeout(timer);
+    const schedule = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (p.pinned) return;
+        if (isOpen(p) && !p.btn.matches(':hover') && !p.panel.matches(':hover')) closePanel(p);
+      }, 260);
+    };
+    p.btn.addEventListener('pointerenter', (e) => {
+      if (e.pointerType !== 'mouse') return;
+      cancel();
+      openPanel(p);
+    });
+    p.btn.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') schedule(); });
+    p.panel.addEventListener('pointerenter', (e) => { if (e.pointerType === 'mouse') cancel(); });
+    p.panel.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') schedule(); });
+    // 在面板里点过东西就保持住，避免点「展开」后按钮移位让面板被鼠标离开误关。
+    p.panel.addEventListener('pointerdown', () => { p.pinned = true; });
+    p.panel.addEventListener('focusin', () => { p.pinned = true; });
+  }
+  // 已经悬停展开后，再点按钮不要触发原来的“再点一次收起”。
+  document.addEventListener('click', (e) => {
+    const btn = e.target.closest?.('#filterTopBtn, #scanSettingsBtn, #settingsBtn, #appearanceBtn');
+    const p = btn && pairs.find((x) => x.btn === btn);
+    if (p && isOpen(p)) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    }
+  }, true);
 }

@@ -8289,7 +8289,7 @@
     els.runSpeedtestBtn.addEventListener('click', runSpeedtest);
     els.saveSettingsBtn.addEventListener('click', saveSettingsFromForm);
     els.historyClose.addEventListener('click', closeHistoryDialog);
-    els.scanHistoryBtn.addEventListener('click', openHistoryDialog);
+    if (els.scanHistoryBtn) els.scanHistoryBtn.addEventListener('click', openHistoryDialog);
     els.historyBackBtn.addEventListener('click', showHistoryList);
     els.historySearch.addEventListener('input', () => {
       clearTimeout(state.history.timer);
