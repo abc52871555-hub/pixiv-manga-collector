@@ -823,7 +823,7 @@ window.vxTabs = (() => {
   const $ = (id) => document.getElementById(id);
   const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; };
   const KEY = 'vx-scan';
-  const cfg = { on: false, conc: 3, untagged: false };
+  const cfg = { on: true, conc: 3, untagged: false };
   try { Object.assign(cfg, JSON.parse(localStorage.getItem(KEY)) || {}); } catch { /* 用默认值 */ }
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(cfg)); } catch { /* 忽略 */ } };
   const known = {}, asked = new Set(), flying = new Set(), failed = new Map(), queue = [];

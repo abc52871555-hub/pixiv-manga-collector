@@ -422,7 +422,7 @@
     blockedAuthorNames: new Map(),
     mainVerdicts: new Map(),
     mainScanning: false,
-    mainScanAuto: false,
+    mainScanAuto: true,
     mainScanFailed: new Set(),
     mainScanTimer: null,
     appearancePresets: [],
@@ -519,12 +519,12 @@
     try {
       saved = JSON.parse(localStorage.getItem('pixiv-collector-settings') || '{}') || {};
     } catch { saved = {}; }
-    // 兼容老版本：以前只存了布尔 r18
-    setR18Mode(saved.r18Mode || (saved.r18 === true ? 'yes' : 'no'));
+    // 兼容老版本：以前只存了布尔 r18；全新设置默认包含 R-18
+    setR18Mode(saved.r18Mode || (saved.r18 === true ? 'yes' : (saved.r18 === false ? 'no' : 'yes')));
     if (els.excludeR18G) els.excludeR18G.checked = saved.excludeR18G !== false;
     state.onlyAi = saved.onlyAi === true;
     if (els.onlyAiToggle) els.onlyAiToggle.checked = state.onlyAi;
-    state.mainScanAuto = saved.mainScanAuto === true;
+    state.mainScanAuto = saved.mainScanAuto !== false;
     updateMainScanLabel();
     state.pageMode = saved.pageMode === 'page' ? 'page' : 'scroll';
     const sizes = [10, 20, 30, 50];
@@ -571,7 +571,7 @@
         r18Mode: r18Mode(),
         r18: r18Mode() !== 'no',
         excludeR18G: excludeR18GEnabled(),
-        workType: document.querySelector('input[name="workType"]:checked')?.value || 'manga',
+        workType: document.querySelector('input[name="workType"]:checked')?.value || 'all',
         sort: els.sortSelect.value,
         limit: els.limitSelect.value,
         pages: els.pagesSelect.value,
@@ -746,7 +746,7 @@
   }
 
   function getWorkType() {
-    return document.querySelector('input[name="workType"]:checked')?.value || 'manga';
+    return document.querySelector('input[name="workType"]:checked')?.value || 'all';
   }
 
   function showToast(text, tone = 'info') {
@@ -6490,12 +6490,11 @@
       });
     }
     if (els.browseAutoScan) {
-      // 默认不自动扫描：列表图是缩略图，但扫描每一页都要下载完整原图做 LSB 深扫，
-      // 默认开启会让滚动/刷新一直占带宽。需要时用户自己勾「自动扫描」。
-      let saved = '0';
+      // 默认开启自动扫描（当前发布默认）；不想扫可在逛逛里取消勾选。
+      let saved = '1';
       try {
-        saved = localStorage.getItem('pixiv-browse-autoscan') || '0';
-      } catch { saved = '0'; }
+        saved = localStorage.getItem('pixiv-browse-autoscan') || '1';
+      } catch { saved = '1'; }
       browseState().autoScan = saved !== '0';
       els.browseAutoScan.checked = browseState().autoScan;
       els.browseAutoScan.addEventListener('change', () => {
