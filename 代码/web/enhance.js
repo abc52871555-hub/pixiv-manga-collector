@@ -1148,6 +1148,8 @@ let marks = [], favs = { folders: ['默认收藏夹'], items: [], set: { sync: f
   const saveFavs = () => store('favs', favs);
   const pbm = (body) => post('/api/pbm', body);
   const syncRestrict = () => favs.set.restrict === 'private' ? 'private' : 'public';
+  const favSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const isRateLimitError = (e) => /429|Rate Limit|限流/i.test(String(e?.message || e));
   async function toPixiv(x, on, restrict = syncRestrict()) {
     if (on) await post('/api/bookmark', { id: x.id, restrict });
     else await pbm({ action: 'remove', id: x.id });
@@ -1238,17 +1240,29 @@ let marks = [], favs = { folders: ['默认收藏夹'], items: [], set: { sync: f
       }
       if (!confirm(`将从 P 站删除这 ${synced.length} 个收藏（公开和私密都删），本机收藏会保留。\n删除后可以用「从本机恢复P站收藏」补回（已被 P 站删除的作品无法恢复）。\n\n确定继续吗？`)) return;
       button.disabled = true;
-      let done = 0, failed = 0;
+      let done = 0, failed = 0, rateLimited = false;
       try {
         for (const x of synced) {
-          try { await toPixiv(x, false); done += 1; } catch { failed += 1; }
+          try { await toPixiv(x, false); done += 1; }
+          catch (e) {
+            failed += 1;
+            if (isRateLimitError(e)) { rateLimited = true; break; }
+          }
           button.textContent = `删除P站同步中 ${done + failed}/${synced.length}`;
-          if ((done + failed) % 10 === 0) await saveFavs();
+          if ((done + failed) % 5 === 0) await saveFavs();
+          await favSleep(350);
         }
         await saveFavs(); paintChips(); favTab.reload();
-        button.textContent = failed ? `删除完成：成功 ${done}，失败 ${failed}` : `已删除P站同步 ${done} 个`;
-        if (failed) window.vxFail?.(new Error(`有 ${failed} 个作品没有删成功`));
-        else window.vxToast?.(`已删除 ${done} 个P站同步，本机收藏已保留`);
+        if (rateLimited) {
+          button.textContent = `Pixiv 限流：已删 ${done} 个，剩余 ${synced.length - done} 个`;
+          window.vxToast?.(`Pixiv 限流了：已删除 ${done} 个，剩余 ${synced.length - done} 个。请等几分钟后再点一次。`, 'error');
+        } else if (failed) {
+          button.textContent = `删除完成：成功 ${done}，失败 ${failed}`;
+          window.vxFail?.(new Error(`有 ${failed} 个作品没有删成功`));
+        } else {
+          button.textContent = `已删除P站同步 ${done} 个`;
+          window.vxToast?.(`已删除 ${done} 个P站同步，本机收藏已保留`);
+        }
       } finally {
         button.disabled = false;
       }
@@ -1256,7 +1270,7 @@ let marks = [], favs = { folders: ['默认收藏夹'], items: [], set: { sync: f
     const restorePixiv = btn('从本机恢复P站收藏', async (button) => {
       if (!confirm('会按本机收藏里记录的公开 / 私密方式，把 P 站上已经不存在的作品重新收藏。继续吗？')) return;
       button.disabled = true;
-      let done = 0, failed = 0, skipped = 0;
+      let done = 0, failed = 0, skipped = 0, rateLimited = false;
       try {
         const present = new Map();
         for (const restrict of ['public', 'private']) {
@@ -1278,13 +1292,22 @@ let marks = [], favs = { folders: ['默认收藏夹'], items: [], set: { sync: f
           try {
             await post('/api/bookmark', { id: x.id, restrict });
             x.pixiv = true; x.pixivRestrict = restrict; done += 1;
-          } catch { failed += 1; }
+          } catch (e) {
+            failed += 1;
+            if (isRateLimitError(e)) { rateLimited = true; break; }
+          }
           button.textContent = `恢复P站收藏中：成功 ${done}，失败 ${failed}`;
           if ((done + failed) % 5 === 0) await saveFavs();
+          await favSleep(350);
         }
         await saveFavs(); paintChips(); favTab.reload();
-        button.textContent = `恢复完成：补回 ${done} 个${failed ? `，失败 ${failed}` : ''}`;
-        window.vxToast?.(`已补回 ${done} 个P站收藏，已有 ${skipped} 个`);
+        if (rateLimited) {
+          button.textContent = `Pixiv 限流：已补回 ${done} 个，失败 ${failed} 个`;
+          window.vxToast?.(`Pixiv 限流了：已补回 ${done} 个，剩余可稍后再点一次。`, 'error');
+        } else {
+          button.textContent = `恢复完成：补回 ${done} 个${failed ? `，失败 ${failed}` : ''}`;
+          window.vxToast?.(`已补回 ${done} 个P站收藏，已有 ${skipped} 个`);
+        }
       } catch (e) {
         button.textContent = '恢复失败，点此重试';
         window.vxFail?.(e);
@@ -1299,12 +1322,21 @@ let marks = [], favs = { folders: ['默认收藏夹'], items: [], set: { sync: f
       const targets = list.filter((x) => x.pixiv);
       if (!targets.length) throw new Error('选中的作品没有在 P 站收藏');
       if (!confirm(`将从 P 站删除选中的 ${targets.length} 个收藏（公开 / 私密都会删），本机收藏会保留。\n删除后可在收藏设置里用「从本机恢复P站收藏」补回（已被 P 站删除的作品无法恢复）。\n\n确定继续吗？`)) return '已取消';
-      let done = 0, failed = 0;
+      let done = 0, failed = 0, rateLimited = false;
       for (const x of targets) {
-        try { await toPixiv(x, false); done += 1; } catch { failed += 1; }
+        try { await toPixiv(x, false); done += 1; }
+        catch (e) {
+          failed += 1;
+          if (isRateLimitError(e)) { rateLimited = true; break; }
+        }
         if ((done + failed) % 5 === 0) await saveFavs();
+        await favSleep(350);
       }
       await saveFavs(); paintChips(); reload();
+      if (rateLimited) {
+        window.vxToast?.(`Pixiv 限流了：已删除 ${done} 个，剩余 ${targets.length - done} 个。请等几分钟后再点一次。`, 'error');
+        return `限流：已删 ${done}，剩 ${targets.length - done}`;
+      }
       if (failed) {
         window.vxToast?.(`已删除 ${done} 个，失败 ${failed} 个`, 'error');
         return `已删除 ${done} 个，失败 ${failed} 个`;
