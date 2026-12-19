@@ -1154,17 +1154,7 @@
     panels.forEach((panel) => {
       panel.hidden = panel.dataset.railPanel !== name;
     });
-    // 「筛选与下载」跟在抓取 / 数据扫描下面（同一块 DOM，切页时搬过去，不复制）
-    const filterBlock = document.getElementById('filterBlock');
-    const activePanel = document.querySelector(`[data-rail-panel="${name}"]`);
-    if (filterBlock && activePanel) {
-      if (name === 'grab' || name === 'scan') {
-        if (filterBlock.parentElement !== activePanel) activePanel.appendChild(filterBlock);
-        filterBlock.hidden = false;
-      } else {
-        filterBlock.hidden = true;
-      }
-    }
+    // 筛选条件由 enhance.js 放到顶栏「筛选」浮层，切左栏标签时不再搬动它。
     if (persist) {
       try {
         localStorage.setItem('pixiv-rail-tab', name);
@@ -1740,7 +1730,8 @@
     const exposure = detail.exposure || {};
 
     els.residueHint.textContent = `作品 ${item.id}《${(item.title || '').slice(0, 40)}》`
-      + ` · 第一页 · ${Number(item.page_count) || 1} 页`;
+      + ` · 第一页 · ${Number(item.page_count) || 1} 页`
+      + (verdict.partial ? ' · 正在补全完整数据…' : '');
     els.residueExposure.textContent = '';
     if (exposure.summary) {
       els.residueExposure.dataset.level = exposure.level || '';
@@ -1781,6 +1772,7 @@
         bytes: verdict.bytes,
         damaged: Boolean(verdict.damaged),
         field_count: verdict.field_count,
+        partial: Boolean(verdict.partial),
         markers,
         evidence,
         detail,
@@ -1792,6 +1784,22 @@
       } else {
         els.residueDialog.setAttribute('open', '');
       }
+    }
+    if (verdict.partial && !verdict._enriching) {
+      verdict._enriching = true;
+      api('/api/browse/scan', {
+        method: 'POST',
+        body: { ids: [item.id], quick: false },
+      }).then((data) => {
+        const fresh = (data.results || {})[String(item.id)];
+        if (!fresh || !fresh.ok) throw new Error('完整数据读取失败');
+        Object.assign(verdict, fresh);
+        verdict._enriching = false;
+        if (els.residueDialog && els.residueDialog.open) showResidueData(item, verdict);
+      }).catch((err) => {
+        verdict._enriching = false;
+        showToast(`完整数据读取失败：${err.message}`, 'error');
+      });
     }
   }
 
@@ -6687,7 +6695,7 @@
         const chunk = targets.slice(i, i + 8);
         const data = await api('/api/browse/scan', {
           method: 'POST',
-          body: { ids: chunk.map((item) => item.id) },
+          body: { ids: chunk.map((item) => item.id), quick: true },
         });
         const results = data.results || {};
         Object.keys(results).forEach((key) => {

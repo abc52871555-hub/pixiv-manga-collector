@@ -846,9 +846,9 @@ window.vxTabs = (() => {
   };
   async function pump() {
     while (active < cfg.conc && queue.length) {
-      const ids = queue.splice(0, 8);
+      const ids = queue.splice(0, 4);
       active++;
-      window.vxPost('/api/browse/scan', { ids }).then(({ results = {} }) => {
+      window.vxPost('/api/browse/scan', { ids, quick: true }).then(({ results = {} }) => {
         for (const id of ids) {
           flying.delete(id); done++;
           const r = results[id];
@@ -1488,4 +1488,86 @@ window.vxTabs = (() => {
        { label: `复制 ID${s}`, run: () => copy(ids.join('\n'), ' ID') }],
     ]);
   });
+}
+
+/* ═══ filter-popover ═══ */
+{
+  /* 筛选条件从左侧栏挪到顶栏「筛选」浮层；扫描状态和相关推荐按钮留在左栏。 */
+  const block = document.getElementById('filterBlock');
+  const settingsBtn = document.getElementById('settingsBtn');
+  if (block && settingsBtn && !document.querySelector('.filter-top-btn')) {
+    const trigger = document.createElement('button');
+    trigger.type = 'button';
+    trigger.id = 'filterTopBtn';
+    trigger.className = 'btn btn-quiet dd-btn filter-top-btn';
+    trigger.setAttribute('aria-expanded', 'false');
+    trigger.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3 5h18M7 12h10M11 19h2"/></svg><span>筛选</span>';
+
+    const panel = document.createElement('div');
+    panel.className = 'dd filter-dd';
+    panel.hidden = true;
+    panel.setAttribute('role', 'dialog');
+    panel.setAttribute('aria-label', '筛选与下载');
+    const header = document.createElement('header');
+    const title = document.createElement('strong');
+    title.textContent = '筛选与下载';
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'txt';
+    close.textContent = '关闭';
+    header.append(title, close);
+
+    const actions = block.querySelector('.actions');
+    if (actions) {
+      const statusBlock = document.createElement('section');
+      statusBlock.className = 'block filter-status-block';
+      const statusHead = document.createElement('div');
+      statusHead.className = 'block-head';
+      const statusTitle = document.createElement('h2');
+      statusTitle.textContent = '扫描与进度';
+      statusHead.append(statusTitle);
+      statusBlock.append(statusHead, actions);
+      block.parentNode.insertBefore(statusBlock, block);
+    }
+
+    panel.append(header, block);
+    document.body.append(panel);
+    const scanSettingsBtn = [...document.querySelectorAll('.topbar button')]
+      .find((b) => b.textContent.trim() === '扫描设置');
+    (scanSettingsBtn || settingsBtn).before(trigger);
+
+    const body = document.getElementById('filterBody');
+    const place = () => {
+      const r = trigger.getBoundingClientRect();
+      const w = Math.min(460, innerWidth - 20);
+      panel.style.width = `${w}px`;
+      panel.style.left = `${Math.max(10, Math.min(innerWidth - w - 10, r.left))}px`;
+      panel.style.right = 'auto';
+      panel.style.top = `${Math.min(innerHeight - 120, r.bottom + 8)}px`;
+      panel.style.maxHeight = `${Math.max(220, innerHeight - r.bottom - 24)}px`;
+    };
+    const open = () => {
+      document.querySelectorAll('.dd').forEach((d) => { if (d !== panel) d.hidden = true; });
+      const pop = document.getElementById('appearancePop');
+      if (pop) pop.hidden = true;
+      if (body) body.hidden = false;
+      panel.hidden = false;
+      trigger.setAttribute('aria-expanded', 'true');
+      place();
+    };
+    const closePanel = () => {
+      panel.hidden = true;
+      trigger.setAttribute('aria-expanded', 'false');
+    };
+    trigger.addEventListener('click', () => { if (panel.hidden) open(); else closePanel(); });
+    close.addEventListener('click', closePanel);
+    addEventListener('resize', () => { if (!panel.hidden) place(); });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !panel.hidden) {
+        e.stopPropagation();
+        closePanel();
+        trigger.focus();
+      }
+    });
+  }
 }

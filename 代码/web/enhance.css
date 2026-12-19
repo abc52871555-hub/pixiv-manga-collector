@@ -341,6 +341,16 @@ body.ui-cards .toast,.toast{background-color:var(--toast-bg,#2b2722);color:var(-
 .library-toolbar{padding:10px 12px}
 .library-card-tags>span,.library-card-tags>*{background-color:var(--s-btn)}
 .tb-tab.on{background-color:var(--s-bright)}
+
+/* 顶栏「筛选」浮层：复用原筛选字段，不再占用左栏滚动位置 */
+.filter-dd { width: min(460px, 94vw); padding: 0 14px 14px; }
+.filter-dd #filterBlock { border: 0; border-radius: 0; padding: 0; background: transparent; box-shadow: none; }
+.filter-dd #filterBlock > .block-head { display: none; }
+.filter-dd #filterBody { display: block !important; }
+.filter-dd .field { margin-bottom: 12px; }
+.filter-status-block { padding: 14px 16px; }
+.filter-status-block .block-head { margin-bottom: 4px; }
+.filter-status-block .actions { margin-top: 0; }
 .tb-tab:hover:not(.on){background-color:var(--s-panel)}
 .library-card-tags{background:transparent}
 

@@ -181,6 +181,31 @@ class BrowseScanTest(unittest.TestCase):
         self.assertIn("detail", entry)
         self.assertEqual(entry["detail"]["fields"], {"png:text:parameters": "1girl"})
 
+    def test_quick_partial_result_is_refetched_for_full_details(self):
+        calls = []
+        old = server._scan_and_inspect
+
+        def fake(work_id, url, quick=False):
+            calls.append(quick)
+            return {
+                "id": work_id, "ok": True, "ai": True,
+                "partial": quick,
+                "detail": {"fields": {} if quick else {"png:text:parameters": "full"}},
+            }
+
+        try:
+            server._scan_and_inspect = fake
+            quick = server.api_browse_scan({"ids": [111], "quick": True})
+            self.assertTrue(quick["results"]["111"]["partial"])
+            cached = server.api_browse_scan({"ids": [111], "quick": True})
+            self.assertTrue(cached["results"]["111"]["cached"])
+            full = server.api_browse_scan({"ids": [111]})
+            self.assertFalse(full["results"]["111"]["partial"])
+            self.assertNotIn("cached", full["results"]["111"])
+        finally:
+            server._scan_and_inspect = old
+        self.assertEqual(calls, [True, False])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

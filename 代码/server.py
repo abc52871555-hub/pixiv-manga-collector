@@ -2482,13 +2482,35 @@ def _residue_detail(result):
     }
 
 
-def _scan_and_inspect(work_id, url):
-    """下载完整第一页并做文本/隐写深扫，返回精简结论和完整残留数据。"""
+def _scan_and_inspect(work_id, url, quick=False):
+    """下载第一页并做文本/隐写深扫，返回精简结论和完整残留数据。
+
+    quick=True 时先读 256KB 的文件头；如果 PNG 文本块里已经明确命中 AI
+    标记，就返回一份 partial 结果，点击「查看完整数据」时再补齐 LSB /
+    Alpha 深扫。没有在头部命中的 PNG 仍会完整下载，避免漏掉隐写内容。
+    """
     suffix = os.path.splitext(urllib.parse.urlsplit(url).path)[1].lower() or ".png"
     if suffix not in ALLOWED_UPLOAD_EXT:
         suffix = ".png"
-    data = _scan_fetch_bytes(url)
-    result = _inspect_bytes(data, suffix)
+    found = {}
+    partial = False
+    if quick:
+        def early(head):
+            small = _png_text_only(head)
+            verdict = _inspect_bytes(small, ".png") if small else {}
+            if verdict.get("has_ai_markers"):
+                found.update(verdict)
+            return bool(found)
+
+        data = _scan_fetch_bytes(url, early=early)
+        if found:
+            result = dict(found)
+            partial = True
+        else:
+            result = _inspect_bytes(data, suffix)
+    else:
+        data = _scan_fetch_bytes(url)
+        result = _inspect_bytes(data, suffix)
     family, model = detect_model_family(result.get("fields"))
     if family != "unknown":
         result["evidence"] = f"{ {'anima': 'Anima', 'sdxl': 'SDXL 系'}[family]} · {model}　{result.get('evidence') or ''}"
@@ -2502,6 +2524,7 @@ def _scan_and_inspect(work_id, url):
         "damaged": bool(result.get("damaged")),
         "bytes": len(data),
         "error": str(result.get("error") or ""),
+        "partial": partial,
         "detail": _residue_detail(result),
     }
 
@@ -2514,6 +2537,7 @@ def api_browse_scan(payload):
     if _inspect_image is None:
         raise PixivError("metadata_inspect.py 未加载，无法扫描", 500)
     ids = parse_ids(payload.get("ids"))[:BROWSE_SCAN_MAX]
+    quick = _bool(payload.get("quick"), False)
     if not ids:
         raise PixivError("请提供要扫描的作品 ID", 400)
     if not STATE.client.refresh_token and STATE.key_data.get("refresh_token"):
@@ -2525,7 +2549,7 @@ def api_browse_scan(payload):
     with BROWSE_SCAN_LOCK:
         for work_id in ids:
             cached = BROWSE_SCAN_CACHE.get(work_id)
-            if cached:
+            if cached and not (not quick and cached.get("partial")):
                 entry = dict(cached)
                 entry["cached"] = True
                 results[str(work_id)] = entry
@@ -2566,7 +2590,7 @@ def api_browse_scan(payload):
     # 第二段：并行下载 + 检查
     if urls:
         futures = {
-            _BROWSE_SCAN_POOL.submit(_scan_and_inspect, work_id, url): work_id
+            _BROWSE_SCAN_POOL.submit(_scan_and_inspect, work_id, url, quick): work_id
             for work_id, url in urls.items()
         }
         for future in as_completed(futures):
@@ -2581,6 +2605,10 @@ def api_browse_scan(payload):
     with BROWSE_SCAN_LOCK:
         for key, value in results.items():
             if value.get("ok"):
+                old = BROWSE_SCAN_CACHE.get(int(key))
+                # 快速头部结果不能覆盖已经拿到的完整深扫结果。
+                if value.get("partial") and old and not old.get("partial"):
+                    continue
                 BROWSE_SCAN_CACHE[int(key)] = {k: v for k, v in value.items() if k != "cached"}
         dlq.remember(sys.modules[__name__], {k: v.get("ai") for k, v in results.items() if v.get("ok")})
         if len(BROWSE_SCAN_CACHE) > 2000:
