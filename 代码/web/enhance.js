@@ -217,7 +217,7 @@ for (const id of ['scanGoal', 'scanMax', 'scanFullHits', 'scanKeepMisses', 'scan
       b.onclick = (e) => { e.stopPropagation(); s.value = o.value; s.dispatchEvent(new Event('input', { bubbles: true })); s.dispatchEvent(new Event('change', { bubbles: true })); close(); };
       menu.append(b);
     }
-    (s.closest('dialog:modal') || document.body).append(menu);
+    (s.closest('dialog[open]') || document.body).append(menu);
     const r = s.getBoundingClientRect(), h = Math.min(menu.scrollHeight, 300);
     menu.style.cssText = `left:${r.left}px;min-width:${r.width}px;top:${r.bottom + h + 8 > innerHeight ? Math.max(8, r.top - h - 4) : r.bottom + 4}px`;
   };
@@ -602,9 +602,15 @@ window.vxTabs = (() => {
   const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; };
   const btn = (text, fn, cls = 'btn btn-outline btn-sm') => { const b = el('button', cls, text); b.type = 'button'; b.onclick = () => fn(b); return b; };
   let token;
-  const post = async (path, body) => {
+  const post = async (path, body, retried = false) => {
     token ??= (await (await fetch('/api/config')).json()).api_token;
-    const data = await (await fetch(path, { method: 'POST', headers: { 'X-API-Token': token, 'Content-Type': 'application/json' }, body: JSON.stringify(body) })).json();
+    const res = await fetch(path, { method: 'POST', headers: { 'X-API-Token': token, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const data = await res.json();
+    // 服务重启后 api_token 会变；增强面板的请求也要自动换新 token 重试一次。
+    if (res.status === 403 && !retried && /API Token/i.test(data.error || '')) {
+      token = (await (await fetch('/api/config')).json()).api_token;
+      return post(path, body, true);
+    }
     if (data.ok === false) throw new Error(data.error || '请求失败');
     return data;
   };
@@ -1146,7 +1152,7 @@ let marks = [], favs = { folders: ['默认收藏夹'], items: [], set: { sync: f
     if (on) await post('/api/bookmark', { id: x.id, restrict });
     else await pbm({ action: 'remove', id: x.id });
     x.pixiv = on;
-    if (on) x.pixivRestrict = restrict; else delete x.pixivRestrict;
+    if (on) x.pixivRestrict = restrict;
   }
   window.vxFav = async (item, folder = favs.folders[0]) => {
     if (favs.items.some((x) => x.id === item.id)) return;
@@ -1224,9 +1230,88 @@ let marks = [], favs = { folders: ['默认收藏夹'], items: [], set: { sync: f
     syncMode.onchange = () => { favs.set.restrict = syncMode.value; saveFavs(); };
     const syncModeRow = el('label', 'fv-sync-mode');
     syncModeRow.append(el('span', '', '同步方式'), syncMode);
+    const clearPixivSync = btn('一键删除P站同步', async (button) => {
+      const synced = favs.items.filter((x) => x.pixiv);
+      if (!synced.length) {
+        window.vxToast?.('本机收藏没有已同步到 P 站的作品');
+        return;
+      }
+      if (!confirm(`将从 P 站删除这 ${synced.length} 个收藏（公开和私密都删），本机收藏会保留。\n删除后可以用「从本机恢复P站收藏」补回（已被 P 站删除的作品无法恢复）。\n\n确定继续吗？`)) return;
+      button.disabled = true;
+      let done = 0, failed = 0;
+      try {
+        for (const x of synced) {
+          try { await toPixiv(x, false); done += 1; } catch { failed += 1; }
+          button.textContent = `删除P站同步中 ${done + failed}/${synced.length}`;
+          if ((done + failed) % 10 === 0) await saveFavs();
+        }
+        await saveFavs(); paintChips(); favTab.reload();
+        button.textContent = failed ? `删除完成：成功 ${done}，失败 ${failed}` : `已删除P站同步 ${done} 个`;
+        if (failed) window.vxFail?.(new Error(`有 ${failed} 个作品没有删成功`));
+        else window.vxToast?.(`已删除 ${done} 个P站同步，本机收藏已保留`);
+      } finally {
+        button.disabled = false;
+      }
+    }, 'btn btn-outline btn-sm fv-clear-sync');
+    const restorePixiv = btn('从本机恢复P站收藏', async (button) => {
+      if (!confirm('会按本机收藏里记录的公开 / 私密方式，把 P 站上已经不存在的作品重新收藏。继续吗？')) return;
+      button.disabled = true;
+      let done = 0, failed = 0, skipped = 0;
+      try {
+        const present = new Map();
+        for (const restrict of ['public', 'private']) {
+          let next = '';
+          for (let page = 0; page < 20; page++) {
+            const data = await pbm({ restrict, next });
+            for (const item of data.items || []) present.set(item.id, restrict);
+            next = data.next; if (!next) break;
+          }
+        }
+        for (const x of favs.items) {
+          if (present.has(x.id)) {
+            x.pixiv = true;
+            x.pixivRestrict = present.get(x.id);
+            skipped += 1;
+            continue;
+          }
+          const restrict = x.pixivRestrict === 'private' ? 'private' : x.pixivRestrict === 'public' ? 'public' : syncRestrict();
+          try {
+            await post('/api/bookmark', { id: x.id, restrict });
+            x.pixiv = true; x.pixivRestrict = restrict; done += 1;
+          } catch { failed += 1; }
+          button.textContent = `恢复P站收藏中：成功 ${done}，失败 ${failed}`;
+          if ((done + failed) % 5 === 0) await saveFavs();
+        }
+        await saveFavs(); paintChips(); favTab.reload();
+        button.textContent = `恢复完成：补回 ${done} 个${failed ? `，失败 ${failed}` : ''}`;
+        window.vxToast?.(`已补回 ${done} 个P站收藏，已有 ${skipped} 个`);
+      } catch (e) {
+        button.textContent = '恢复失败，点此重试';
+        window.vxFail?.(e);
+      } finally {
+        button.disabled = false;
+      }
+    }, 'btn btn-outline btn-sm fv-restore-sync');
     panel.append(el('strong', '', '收藏设置'), btn('完成', () => panel.close(), 'btn btn-primary btn-sm fv-ok'),check('sync', '自动同步到P站', '开启后按下面的方式同步（公开 / 私密）；移除时同时取消。关闭后只改本机。'),
-      syncModeRow, importer, el('small', '', '从 P 站导入会同时读取公开和私密收藏；只新增和标记，不删除任何本地收藏。删除P站同步只删 P 站收藏，保留本机收藏。'));
+      syncModeRow, clearPixivSync, restorePixiv, importer, el('small', '', '从 P 站导入会同时读取公开和私密收藏；只新增和标记，不删除任何本地收藏。删除P站同步只删 P 站收藏，保留本机收藏。'));
     const each = (fn) => async (list, reload) => { for (const x of list) await fn(x); await saveFavs(); paintChips(); reload(); };
+    const deletePixivBatch = async (list, reload) => {
+      const targets = list.filter((x) => x.pixiv);
+      if (!targets.length) throw new Error('选中的作品没有在 P 站收藏');
+      if (!confirm(`将从 P 站删除选中的 ${targets.length} 个收藏（公开 / 私密都会删），本机收藏会保留。\n删除后可在收藏设置里用「从本机恢复P站收藏」补回（已被 P 站删除的作品无法恢复）。\n\n确定继续吗？`)) return '已取消';
+      let done = 0, failed = 0;
+      for (const x of targets) {
+        try { await toPixiv(x, false); done += 1; } catch { failed += 1; }
+        if ((done + failed) % 5 === 0) await saveFavs();
+      }
+      await saveFavs(); paintChips(); reload();
+      if (failed) {
+        window.vxToast?.(`已删除 ${done} 个，失败 ${failed} 个`, 'error');
+        return `已删除 ${done} 个，失败 ${failed} 个`;
+      }
+      window.vxToast?.(`已删除 ${done} 个P站同步，本机收藏已保留`);
+      return `已删除 ${done} 个P站同步`;
+    };
     const move = el('select', 'fv-move');
     paintChips();
     const head = [chips];
@@ -1236,7 +1321,7 @@ let marks = [], favs = { folders: ['默认收藏夹'], items: [], set: { sync: f
         favs.folders.map((f) => ({ label: `移到「${f}」${s}`, disabled: sel.every((x) => x.folder === f), run: () => each((x) => { x.folder = f; })(sel, reload) })),
         [{ label: `同步到 P 站（公开）${s}`, run: () => each((x) => toPixiv(x, true, 'public'))(sel, reload) },
          { label: `同步到 P 站（私密）${s}`, run: () => each((x) => toPixiv(x, true, 'private'))(sel, reload) },
-         { label: `删除P站同步${s}`, disabled: !sel.some((x) => x.pixiv), run: () => each((x) => toPixiv(x, false))(sel, reload) }],
+         { label: `删除P站同步${s}`, disabled: !sel.some((x) => x.pixiv), run: () => deletePixivBatch(sel, reload) }],
         [{ label: `移除收藏${s}`, danger: true, run: () => each(async (x) => { if (favs.set.sync && x.pixiv) await toPixiv(x, false); favs.items = favs.items.filter((y) => y !== x); })(sel, reload) }],
       ];
     };
@@ -1256,7 +1341,7 @@ let marks = [], favs = { folders: ['默认收藏夹'], items: [], set: { sync: f
         }],
         ['同步到P站（公开）', each((x) => toPixiv(x, true, 'public'))],
         ['同步到P站（私密）', each((x) => toPixiv(x, true, 'private'))],
-        ['删除P站同步', each((x) => toPixiv(x, false))],
+        ['删除P站同步', deletePixivBatch],
         ['移除收藏', each(async (x) => { if (favs.set.sync && x.pixiv) await toPixiv(x, false); favs.items = favs.items.filter((y) => y !== x); })],
       ],
       fetch: async () => { await window.vxMemoLoad(favs.items.map((x) => x.id)); return { items: filtered() }; },
